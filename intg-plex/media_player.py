@@ -7,9 +7,6 @@ Media-player entity functions.
 import logging
 from typing import Any
 
-import browser as plex_browser
-from const import PLEX_FEATURES, PLEX_SIMPLE_COMMANDS, PlexConfig
-from plex import PlexServer
 from ucapi import (
     BrowseOptions,
     BrowseResults,
@@ -22,6 +19,10 @@ from ucapi.media_player import Commands, DeviceClasses, Options
 from ucapi_framework import create_entity_id
 from ucapi_framework.entities import MediaPlayerEntity
 
+import browser as plex_browser
+from const import PLEX_FEATURES, PLEX_SIMPLE_COMMANDS, PlexConfig
+from plex import PlexServer
+
 _LOG = logging.getLogger(__name__)
 
 
@@ -33,9 +34,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
         self._device: PlexServer = device
         _LOG.debug("PlexMediaPlayer init")
 
-        entity_id = create_entity_id(
-            media_player.EntityTypes.MEDIA_PLAYER, config_device.identifier
-        )
+        entity_id = create_entity_id(media_player.EntityTypes.MEDIA_PLAYER, config_device.identifier)
         options = {Options.SIMPLE_COMMANDS: list(PLEX_SIMPLE_COMMANDS.keys())}
         super().__init__(
             entity_id,
@@ -149,9 +148,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
                 return StatusCodes.NOT_IMPLEMENTED
             return StatusCodes.OK
         except Exception as ex:  # pylint: disable=broad-exception-caught
-            _LOG.info(
-                f"Client does not support the {cmd_id} command. Additional Info: %s", ex
-            )
+            _LOG.info(f"Client does not support the {cmd_id} command. Additional Info: %s", ex)
             return StatusCodes.OK
 
     async def _handle_play_media(self, params: dict | None) -> StatusCodes:
@@ -172,12 +169,8 @@ class PlexMediaPlayer(MediaPlayerEntity):
             # local baseurl (e.g. http://192.168.1.x:32500) and do not proxy
             # commands through the server, avoiding the 404 that occurs when the
             # server tries to forward to the client on its behalf.
-            available = await self._device.event_loop.run_in_executor(
-                None, plex.clients
-            )
-            client = next(
-                (c for c in available if c.machineIdentifier == identifier), None
-            )
+            available = await self._device.event_loop.run_in_executor(None, plex.clients)
+            client = next((c for c in available if c.machineIdentifier == identifier), None)
 
             # Fall back to the session player (server-proxied) if the client is
             # not advertising itself via GDM (e.g. app in background).
@@ -207,11 +200,9 @@ class PlexMediaPlayer(MediaPlayerEntity):
                 getattr(client, "_baseurl", "proxied"),
             )
 
-            item = await self._device.event_loop.run_in_executor(
-                None, plex.fetchItem, int(media_id)
-            )
+            item = await self._device.event_loop.run_in_executor(None, plex.fetchItem, int(media_id))
 
-            def _play():
+            def _play() -> None:
                 queue = plex.createPlayQueue(item)
                 client.playMedia(item, offset=0, playQueue=queue)
 

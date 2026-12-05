@@ -5,10 +5,9 @@ Setup flow for Plex integration.
 """
 
 import logging
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
-from const import PlexConfig
 from packaging.version import Version
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
@@ -19,7 +18,16 @@ from ucapi import (
     SetupError,
     UserDataResponse,
 )
-from ucapi_framework import BaseSetupFlow, EntityMigrationMapping, MigrationData
+from ucapi_framework import (
+    BaseConfigManager,
+    BaseDiscovery,
+    BaseIntegrationDriver,
+    BaseSetupFlow,
+    EntityMigrationMapping,
+    MigrationData,
+)
+
+from const import PlexConfig
 
 _LOG = logging.getLogger(__name__)
 
@@ -27,7 +35,14 @@ _LOG = logging.getLogger(__name__)
 class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
     """Plex integration setup flow handler."""
 
-    def __init__(self, config_manager, *, driver, discovery=None, device_class=None):
+    def __init__(
+        self,
+        config_manager: BaseConfigManager[PlexConfig],
+        *,
+        driver: BaseIntegrationDriver[Any, PlexConfig],
+        discovery: BaseDiscovery | None = None,
+        device_class: type | None = None,
+    ) -> None:
         """Initialize setup flow with state tracking."""
         super().__init__(
             config_manager,
@@ -35,7 +50,8 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
             driver=driver,
             device_class=device_class,
         )
-        self._available_clients = []  # Store client list across screens
+        self._available_clients: list[dict[str, Any]] = []
+        self._pending_server_config: dict[str, Any] | None = None
 
     def get_manual_entry_form(self) -> RequestUserInput:
         """Get the manual entry form for Plex server connection."""
@@ -105,9 +121,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
             ],
         )
 
-    async def query_device(
-        self, input_values: dict[str, Any]
-    ) -> RequestUserInput | SetupError:
+    async def query_device(self, input_values: dict[str, Any]) -> RequestUserInput | SetupError:
         """
         Validate server connection and return a form for client selection.
 
@@ -134,27 +148,44 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                 port=port,
             )
 
+            if isinstance(server, SetupError):
+                return server
+
             if not auth_token:
-                address = server._baseurl  # ty:ignore[unresolved-attribute]
+                address = server._baseurl
 
             # Store server config for later use
-            self._pending_device_config = {  # ty:ignore[invalid-assignment]
+            self._pending_server_config = {
                 "address": address,
                 "port": port,
                 "username": username,
                 "password": password,
                 "auth_token": auth_token,
-                "server_name": server_name if server_name else "",
+                "server": server_name,
             }
+
+            # The framework routes further screens only while a typed config is pending.
+            # Client identity is filled in after selection, before this can be saved.
+            self._pending_device_config = PlexConfig(
+                identifier="",
+                name="",
+                address=address,
+                port=port,
+                username=username,
+                password=password,
+                auth_token=auth_token,
+                server_name=server_name,
+                tv_selection="",
+                movie_selection="",
+            )
 
             # Get list of active clients
             self._available_clients = []
 
-            for session in server.sessions():  # ty:ignore[unresolved-attribute]
+            for session in server.sessions():
                 for player in session.players:
                     if (
-                        player.machineIdentifier
-                        not in [d.identifier for d in self.config.all()]
+                        player.machineIdentifier not in [d.identifier for d in self.config.all()]
                         and player.local is True
                         and "plex web" not in (player.product or "").lower()
                     ):
@@ -216,10 +247,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                         "field": {
                             "dropdown": {
                                 "value": self._available_clients[0]["id"],
-                                "items": [
-                                    {"id": c["id"], "label": c["label"]}
-                                    for c in self._available_clients
-                                ],
+                                "items": [{"id": c["id"], "label": c["label"]} for c in self._available_clients],
                             }
                         },
                     },
@@ -232,7 +260,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
 
     async def get_additional_configuration_screen(
         self, device_config: PlexConfig, previous_input: dict[str, Any]
-    ) -> RequestUserInput | None:
+    ) -> RequestUserInput:
         """
         Show artwork selection screen after client is selected.
 
@@ -267,9 +295,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
 
         # Current values (if editing an existing device)
         current_page_size = str(getattr(device_config, "page_size", 20) or 20)
-        current_sort_order = (
-            getattr(device_config, "sort_order", "titleSort:asc") or "titleSort:asc"
-        )
+        current_sort_order = getattr(device_config, "sort_order", "titleSort:asc") or "titleSort:asc"
 
         return RequestUserInput(
             {"en": "Artwork & Browse Settings"},
@@ -290,8 +316,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                     "label": {"en": "TV Shows"},
                     "field": {
                         "dropdown": {
-                            "value": device_config.tv_selection
-                            or dropdown_tv_settings[0]["id"],
+                            "value": device_config.tv_selection or dropdown_tv_settings[0]["id"],
                             "items": dropdown_tv_settings,
                         }
                     },
@@ -301,8 +326,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                     "label": {"en": "Movies"},
                     "field": {
                         "dropdown": {
-                            "value": device_config.movie_selection
-                            or dropdown_movie_settings[0]["id"],
+                            "value": device_config.movie_selection or dropdown_movie_settings[0]["id"],
                             "items": dropdown_movie_settings,
                         }
                     },
@@ -310,11 +334,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                 {
                     "id": "show_placeholders",
                     "label": {"en": "Show Placeholder Artwork"},
-                    "field": {
-                        "checkbox": {
-                            "value": getattr(device_config, "show_placeholders", True)
-                        }
-                    },
+                    "field": {"checkbox": {"value": getattr(device_config, "show_placeholders", True)}},
                 },
                 {
                     "id": "browse_settings",
@@ -361,13 +381,12 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
         # Check if user clicked retry on "no clients" screen
         if "retry" in msg.input_values and "player" not in msg.input_values:
             # Return to manual entry to re-scan for clients
-            # Pass the server config stored in _pending_device_config
-            return await self.query_device(self._pending_device_config)  # ty:ignore[invalid-argument-type]
+            if self._pending_server_config is None:
+                return SetupError(error_type=IntegrationSetupError.OTHER)
+            return await self.query_device(self._pending_server_config)
 
-        # Check if we're selecting a client (pending device is still a dict, not PlexDevice)
-        if "player" in msg.input_values and isinstance(
-            self._pending_device_config, dict
-        ):
+        # Server connection details stay separate from the framework's pending PlexConfig.
+        if "player" in msg.input_values and self._pending_server_config is not None:
             # User selected a client, now we need to create device and show artwork screen
             machine_identifier = msg.input_values["player"]
 
@@ -388,51 +407,58 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
             device = PlexConfig(
                 identifier=machine_identifier,
                 name=name,
-                address=self._pending_device_config["address"],  # ty:ignore[invalid-argument-type]
-                port=self._pending_device_config["port"],  # ty:ignore[invalid-argument-type]
-                username=self._pending_device_config["username"],  # ty:ignore[invalid-argument-type]
-                password=self._pending_device_config["password"],  # ty:ignore[invalid-argument-type]
-                auth_token=self._pending_device_config["auth_token"],  # ty:ignore[invalid-argument-type]
-                server_name=self._pending_device_config["server_name"],  # ty:ignore[invalid-argument-type]
+                address=self._pending_server_config["address"],
+                port=self._pending_server_config["port"],
+                username=self._pending_server_config["username"],
+                password=self._pending_server_config["password"],
+                auth_token=self._pending_server_config["auth_token"],
+                server_name=self._pending_server_config["server"],
                 tv_selection="",  # Will be set in next screen
                 movie_selection="",
             )
 
             # Store as pending and show artwork screen
             self._pending_device_config = device
-            return await self.get_additional_configuration_screen(
-                device, msg.input_values
-            )  # ty:ignore[invalid-return-type]
+            self._pending_server_config = None
+            return await self.get_additional_configuration_screen(device, msg.input_values)
 
         # User completed artwork + browse settings selection
+        pending_device = self._pending_device_config
+        if pending_device is None or self._pending_server_config is not None:
+            return SetupError(error_type=IntegrationSetupError.OTHER)
+
         tv_selection = msg.input_values.get(
             "tv_selection",
-            self._pending_device_config.tv_selection or "tv-poster-series",
+            pending_device.tv_selection or "tv-poster-series",
         )
         movie_selection = msg.input_values.get(
             "movie_selection",
-            self._pending_device_config.movie_selection or "movie-poster",
+            pending_device.movie_selection or "movie-poster",
         )
         page_size = int(msg.input_values.get("page_size", 20))
         sort_order = msg.input_values.get("sort_order", "titleSort:asc")
 
         # Update the pending device with artwork + browse selections
         return PlexConfig(
-            identifier=self._pending_device_config.identifier,  # ty:ignore[unresolved-attribute]
-            name=self._pending_device_config.name,  # ty:ignore[unresolved-attribute]
-            address=self._pending_device_config.address,  # ty:ignore[unresolved-attribute]
-            port=self._pending_device_config.port,  # ty:ignore[unresolved-attribute]
-            username=self._pending_device_config.username,  # ty:ignore[unresolved-attribute]
-            password=self._pending_device_config.password,  # ty:ignore[unresolved-attribute]
-            auth_token=self._pending_device_config.auth_token,  # ty:ignore[unresolved-attribute]
-            server_name=self._pending_device_config.server_name,  # ty:ignore[unresolved-attribute]
+            identifier=pending_device.identifier,
+            name=pending_device.name,
+            address=pending_device.address,
+            port=pending_device.port,
+            username=pending_device.username,
+            password=pending_device.password,
+            auth_token=pending_device.auth_token,
+            server_name=pending_device.server_name,
             tv_selection=tv_selection,
             movie_selection=movie_selection,
             page_size=page_size,
             sort_order=sort_order,
-            show_placeholders=msg.input_values.get(
-                "show_placeholders",
-                getattr(self._pending_device_config, "show_placeholders", True),
+            # The checkbox schema guarantees a bool; ucapi types all form values as str | bool.
+            show_placeholders=cast(
+                bool,
+                msg.input_values.get(
+                    "show_placeholders",
+                    pending_device.show_placeholders,
+                ),
             ),
         )
 
@@ -448,9 +474,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
             return True
         return False
 
-    async def get_migration_data(
-        self, previous_version: str, current_version: str
-    ) -> MigrationData:
+    async def get_migration_data(self, previous_version: str, current_version: str) -> MigrationData:
         """Generate entity ID mappings for migration.
 
         Returns:
@@ -476,7 +500,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
 
 
 def get_server(
-    server_name, username, password, auth_token, url="", port=""
+    server_name: str, username: str, password: str, auth_token: str, url: str = "", port: str = ""
 ) -> PlexServer | SetupError:
     """Get plex server."""
     address = f"{url}:{port}"
@@ -485,7 +509,7 @@ def get_server(
             server = PlexServer(baseurl=address, token=auth_token, timeout=5)
         else:
             account = MyPlexAccount(username, password)
-            server: PlexServer = account.resource(server_name).connect()
+            server = account.resource(server_name).connect()
         _LOG.debug("Connection %s succeeded over HTTP", server._baseurl)
     except Exception as ex:
         _LOG.warning("Cannot connect to %s over HTTP [%s]", address, ex)
@@ -494,7 +518,7 @@ def get_server(
     return server
 
 
-def validate_url(uri):
+def validate_url(uri: str) -> str:
     """Validate passed in URL and attempts to correct api endpoint if path isn't supplied."""
     if not uri.startswith("http://") and not uri.startswith("https://"):
         uri = f"http://{uri}"

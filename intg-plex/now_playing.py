@@ -15,10 +15,15 @@ always be blank on live channels.
 import base64
 from functools import lru_cache
 from io import BytesIO
+from typing import Any, TypeVar
 
 from PIL import Image
-from placeholders import PLACEHOLDER_MOVIE, PLACEHOLDER_MUSIC, PLACEHOLDER_TV
 from ucapi.media_player import MediaContentType
+
+from placeholders import PLACEHOLDER_MOVIE, PLACEHOLDER_MUSIC, PLACEHOLDER_TV
+
+# Plex populates metadata fields dynamically from XML.
+SessionT = TypeVar("SessionT")
 
 # Plex metadata attributes to try, in order, for each artwork setting.
 TV_ARTWORK_ORDER = {
@@ -73,28 +78,22 @@ def resized_placeholder(data_uri: str, size: int) -> str:
         image.thumbnail((size, size), Image.Resampling.LANCZOS)
         output = BytesIO()
         image.convert("RGB").save(output, format="JPEG", quality=85)
-    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode(
-        "ascii"
-    )
+    return "data:image/jpeg;base64," + base64.b64encode(output.getvalue()).decode("ascii")
 
 
-def episode_artwork_path(item, tv_selection: str | None) -> str | None:
+def episode_artwork_path(item: Any, tv_selection: str | None) -> str | None:
     """Return the first available artwork path for an episode, honouring tv_selection."""
-    order = TV_ARTWORK_ORDER.get(
-        tv_selection or "", TV_ARTWORK_ORDER[DEFAULT_TV_SELECTION]
-    )
+    order = TV_ARTWORK_ORDER.get(tv_selection or "", TV_ARTWORK_ORDER[DEFAULT_TV_SELECTION])
     return _first(item, order)
 
 
-def movie_artwork_path(item, movie_selection: str | None) -> str | None:
+def movie_artwork_path(item: Any, movie_selection: str | None) -> str | None:
     """Return the first available artwork path for a movie, honouring movie_selection."""
-    order = MOVIE_ARTWORK_ORDER.get(
-        movie_selection or "", MOVIE_ARTWORK_ORDER[DEFAULT_MOVIE_SELECTION]
-    )
+    order = MOVIE_ARTWORK_ORDER.get(movie_selection or "", MOVIE_ARTWORK_ORDER[DEFAULT_MOVIE_SELECTION])
     return _first(item, order)
 
 
-def _first(item, attributes: tuple[str, ...]) -> str | None:
+def _first(item: Any, attributes: tuple[str, ...]) -> str | None:
     for name in attributes:
         value = getattr(item, name, None)
         if value:
@@ -102,7 +101,7 @@ def _first(item, attributes: tuple[str, ...]) -> str | None:
     return None
 
 
-def season_episode_label(item) -> str:
+def season_episode_label(item: Any) -> str:
     """
     Return "S01E02" for an episode with season and episode numbers ("E188" with only an
     episode number), or "" when there's nothing to show.
@@ -115,11 +114,7 @@ def season_episode_label(item) -> str:
     season = getattr(item, "parentIndex", None)
     episode = getattr(item, "index", None)
     if isinstance(episode, int):
-        return (
-            f"S{season:02d}E{episode:02d}"
-            if isinstance(season, int)
-            else f"E{episode:02d}"
-        )
+        return f"S{season:02d}E{episode:02d}" if isinstance(season, int) else f"E{episode:02d}"
     return ""
 
 
@@ -132,12 +127,12 @@ MEDIA_CONTENT_TYPES = {
 }
 
 
-def media_content_type(item) -> MediaContentType | str:
+def media_content_type(item: Any) -> MediaContentType | str:
     """Return the remote content type for a Plex item, or "" if unknown."""
-    return MEDIA_CONTENT_TYPES.get(getattr(item, "type", None), "")
+    return MEDIA_CONTENT_TYPES.get(getattr(item, "type", "") or "", "")
 
 
-def artist_album_labels(item) -> tuple[str, str]:
+def artist_album_labels(item: Any) -> tuple[str, str]:
     """
     Return the (artist, album) lines for the remote.
 
@@ -148,9 +143,7 @@ def artist_album_labels(item) -> tuple[str, str]:
     """
     match getattr(item, "type", None):
         case "track":
-            artist = getattr(item, "originalTitle", None) or getattr(
-                item, "grandparentTitle", None
-            )
+            artist = getattr(item, "originalTitle", None) or getattr(item, "grandparentTitle", None)
             return artist or "", getattr(item, "parentTitle", None) or ""
         case "episode":
             return season_episode_label(item), ""
@@ -158,7 +151,7 @@ def artist_album_labels(item) -> tuple[str, str]:
             return "", ""
 
 
-def pick_session(sessions: list, payload: dict | None = None):
+def pick_session(sessions: list[SessionT], payload: dict | None = None) -> SessionT | None:
     """
     Choose the session to show from those on this player.
 
@@ -178,25 +171,19 @@ def pick_session(sessions: list, payload: dict | None = None):
                     return session
         # An identified session may not have reached Plex's HTTP session list yet.
         # Showing an unrelated session would overwrite the item the event describes.
-        if any(
-            payload.get(field) not in (None, "")
-            for field in ("sessionKey", "ratingKey")
-        ):
+        if any(payload.get(field) not in (None, "") for field in ("sessionKey", "ratingKey")):
             return None
     for session in sessions:
-        if any(
-            getattr(p, "state", None) == "playing"
-            for p in getattr(session, "players", [])
-        ):
+        if any(getattr(p, "state", None) == "playing" for p in getattr(session, "players", [])):
             return session
     return sessions[0]
 
 
-def placeholder_image(item) -> str:
+def placeholder_image(item: Any) -> str:
     """Return the placeholder artwork (a data URI) for the item's media type, or ""."""
     return {
         "episode": PLACEHOLDER_TV,
         "movie": PLACEHOLDER_MOVIE,
         "clip": PLACEHOLDER_MOVIE,
         "track": PLACEHOLDER_MUSIC,
-    }.get(getattr(item, "type", None), "")
+    }.get(getattr(item, "type", "") or "", "")

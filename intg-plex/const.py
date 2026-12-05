@@ -1,6 +1,7 @@
 """Constants used for Plex integration."""
 
 from dataclasses import dataclass
+from typing import Any
 
 from ucapi.media_player import Commands, Features, MediaContentType
 from ucapi.ui import Buttons, DeviceButtonMapping, UiPage
@@ -74,11 +75,11 @@ PLEX_FEATURES = [
 ]
 
 
-PLEX_SIMPLE_COMMANDS = {}
+PLEX_SIMPLE_COMMANDS: dict[str, str] = {}
 
-PLEX_ACTIONS_KEYMAP = {}
+PLEX_ACTIONS_KEYMAP: dict[str, str] = {}
 
-PLEX_REMOTE_BUTTONS_MAPPING: list[DeviceButtonMapping] = [  # type: ignore[assignment]
+PLEX_REMOTE_BUTTONS_MAPPING: list[DeviceButtonMapping | dict[str, Any]] = [
     {"button": Buttons.BACK, "short_press": {"cmd_id": Commands.BACK}},
     {"button": Buttons.HOME, "short_press": {"cmd_id": Commands.HOME}},
     {"button": Buttons.CHANNEL_DOWN, "short_press": {"cmd_id": Commands.CHANNEL_DOWN}},
@@ -92,7 +93,7 @@ PLEX_REMOTE_BUTTONS_MAPPING: list[DeviceButtonMapping] = [  # type: ignore[assig
     {"button": Buttons.PREV, "short_press": {"cmd_id": Commands.PREVIOUS}},
     {"button": Buttons.NEXT, "short_press": {"cmd_id": Commands.NEXT}},
     {"button": Buttons.MUTE, "short_press": {"cmd_id": Commands.MUTE}},
-]  # ty:ignore[invalid-assignment]
+]
 
 PLEX_REMOTE_SIMPLE_COMMANDS = [
     Commands.MUTE,
@@ -106,7 +107,7 @@ PLEX_REMOTE_SIMPLE_COMMANDS = [
     Commands.REWIND,
 ]
 
-PLEX_REMOTE_UI_PAGES: list[UiPage] = [  # type: ignore[assignment]
+PLEX_REMOTE_UI_PAGES: list[UiPage | dict[str, Any]] = [
     {
         "page_id": "Plex commands",
         "name": "Plex commands",
@@ -151,10 +152,12 @@ PLEX_REMOTE_UI_PAGES: list[UiPage] = [  # type: ignore[assignment]
             },
         ],
     },
-]  # ty:ignore[invalid-assignment]
+]
 
 
-def key_update_helper(input_attributes, key: str, value: str | None, attributes):
+def key_update_helper(
+    input_attributes: dict[str, Any], key: str, value: str | None, attributes: dict[str, Any]
+) -> dict[str, Any]:
     """Return modified attributes only."""
     if value is None:
         return attributes

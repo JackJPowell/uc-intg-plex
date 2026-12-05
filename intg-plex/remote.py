@@ -8,13 +8,6 @@ import asyncio
 import logging
 from typing import Any
 
-from const import (
-    PLEX_REMOTE_BUTTONS_MAPPING,
-    PLEX_REMOTE_SIMPLE_COMMANDS,
-    PLEX_REMOTE_UI_PAGES,
-    PlexConfig,
-)
-from plex import PlexServer
 from ucapi import EntityTypes, StatusCodes
 from ucapi.media_player import Commands as MediaPlayerCommands
 from ucapi.media_player import States as MediaStates
@@ -22,6 +15,14 @@ from ucapi.remote import Attributes, Features
 from ucapi.remote import States as RemoteStates
 from ucapi_framework import create_entity_id
 from ucapi_framework.entities import RemoteEntity
+
+from const import (
+    PLEX_REMOTE_BUTTONS_MAPPING,
+    PLEX_REMOTE_SIMPLE_COMMANDS,
+    PLEX_REMOTE_UI_PAGES,
+    PlexConfig,
+)
+from plex import PlexServer
 
 _LOG = logging.getLogger(__name__)
 
@@ -70,7 +71,7 @@ class PlexRemote(RemoteEntity):
         remote_state = PLEX_REMOTE_STATE_MAPPING.get(device_state, RemoteStates.UNKNOWN)
         self.set_state(remote_state, update=True)
 
-    def get_int_param(self, param: str, params: dict[str, Any] | None, default: int):
+    def get_int_param(self, param: str, params: dict[str, Any] | None, default: int) -> int:
         """Get parameter in integer format."""
         if params is None:
             return default
@@ -107,10 +108,9 @@ class PlexRemote(RemoteEntity):
             await self.handle_command(cmd_id, params)
         return StatusCodes.OK
 
-    async def handle_command(
-        self, cmd_id: str, params: dict[str, Any] | None = None
-    ) -> StatusCodes:
+    async def handle_command(self, cmd_id: str, params: dict[str, Any] | None = None) -> StatusCodes:
         """Handle command."""
+        params = params or {}
         # hold = self.get_int_param("hold", params, 0)
         delay = self.get_int_param("delay", params, 0)
         command = params.get("command", "")
@@ -148,10 +148,7 @@ class PlexRemote(RemoteEntity):
             elif command == MediaPlayerCommands.SEEK:
                 media_position = params.get("media_position", 0)
                 client.seekTo(media_position * 1000)
-            elif (
-                command == MediaPlayerCommands.MENU
-                or command == MediaPlayerCommands.BACK
-            ):
+            elif command == MediaPlayerCommands.MENU or command == MediaPlayerCommands.BACK:
                 client.goBack()
             elif command == MediaPlayerCommands.CONTEXT_MENU:
                 client.contextMenu()

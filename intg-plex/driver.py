@@ -8,14 +8,15 @@ import asyncio
 import logging
 import os
 
+from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
+
 from const import PlexConfig
 from media_player import PlexMediaPlayer
 from plex import PlexServer
 from setup import PlexSetupFlow
-from ucapi_framework import BaseConfigManager, BaseIntegrationDriver, get_config_path
 
 
-async def main():
+async def main() -> None:
     """Start the Remote integration driver."""
     logging.basicConfig(
         format="%(asctime)s.%(msecs)03d %(levelname)-8s %(name)s: %(message)s",
@@ -28,9 +29,9 @@ async def main():
     logging.getLogger("plex").setLevel(level)
     logging.getLogger("setup_flow").setLevel(level)
 
-    driver = BaseIntegrationDriver(
+    driver = BaseIntegrationDriver[PlexServer, PlexConfig](
         device_class=PlexServer,
-        entity_classes=[PlexMediaPlayer],  # type: ignore[list-item]
+        entity_classes=[PlexMediaPlayer],
         driver_id="plex_driver",
     )
 

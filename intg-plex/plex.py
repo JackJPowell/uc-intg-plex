@@ -8,8 +8,22 @@ import asyncio
 import logging
 import time
 from asyncio import AbstractEventLoop
+from collections.abc import Coroutine
 from datetime import UTC, datetime
 from typing import Any
+
+from plexapi.base import PlexSession
+from plexapi.client import ClientTimeline
+from plexapi.myplex import MyPlexAccount
+from plexapi.server import PlexClient
+from plexapi.server import PlexServer as PlexApiServer
+from plexwebsocket import SIGNAL_CONNECTION_STATE, STATE_CONNECTED, PlexWebsocket
+from ucapi.media_player import Attributes as MediaPlayerAttrs
+from ucapi.media_player import States as MediaStates
+from ucapi_framework import (
+    BaseIntegrationDriver,
+    ExternalClientDevice,
+)
 
 from const import PlexConfig
 from now_playing import (
@@ -23,18 +37,6 @@ from now_playing import (
     resized_placeholder,
 )
 from placeholders import PLACEHOLDER_IDLE
-from plexapi.base import MediaContainer
-from plexapi.client import ClientTimeline
-from plexapi.myplex import MyPlexAccount
-from plexapi.server import PlexClient
-from plexapi.server import PlexServer as PlexApiServer
-from plexwebsocket import SIGNAL_CONNECTION_STATE, STATE_CONNECTED, PlexWebsocket
-from ucapi.media_player import Attributes as MediaPlayerAttrs
-from ucapi.media_player import States as MediaStates
-from ucapi_framework import (
-    BaseIntegrationDriver,
-    ExternalClientDevice,
-)
 
 _LOG = logging.getLogger(__name__)
 
@@ -75,10 +77,8 @@ class PlexServer(ExternalClientDevice):
 
         # Plex-specific state
         self._plex: PlexApiServer | None = None  # Server connection (stateless HTTP)
-        self._plex_client: PlexClient | None = (
-            None  # Player client for sending commands
-        )
-        self._session: MediaContainer | None = None
+        self._plex_client: PlexClient | None = None  # Player client for sending commands
+        self._session: PlexSession | None = None
         # sessionKey of the session the remote is showing; see _follows_session()
         self._active_session_key: str | None = None
         self._session_revision = 0
@@ -90,7 +90,7 @@ class PlexServer(ExternalClientDevice):
 
         # State stored as a plain dict keyed by MediaPlayer Attributes enum.
         # Entities read from get_media_player_attributes(); device calls push_update().
-        self._attributes: dict[str, object] = {
+        self._attributes: dict[str, Any] = {
             MediaPlayerAttrs.STATE: MediaStates.UNKNOWN,
             MediaPlayerAttrs.VOLUME: 0,
             MediaPlayerAttrs.MUTED: False,
@@ -152,9 +152,7 @@ class PlexServer(ExternalClientDevice):
 
         if not self._plex:
             elapsed = time.perf_counter() - t0
-            _LOG.error(
-                "[%s] Server connection failed after %.2fs", self.identifier, elapsed
-            )
+            _LOG.error("[%s] Server connection failed after %.2fs", self.identifier, elapsed)
             raise ConnectionError(f"Failed to connect to Plex server at {self.address}")
 
         _LOG.info(
@@ -193,9 +191,7 @@ class PlexServer(ExternalClientDevice):
 
             # Wait for websocket to connect with timeout
             try:
-                await asyncio.wait_for(
-                    self._wait_for_websocket_connection(), timeout=5.0
-                )
+                await asyncio.wait_for(self._wait_for_websocket_connection(), timeout=5.0)
                 _LOG.info(
                     "[%s] WebSocket connected in %.2fs",
                     self.identifier,
@@ -240,9 +236,7 @@ class PlexServer(ExternalClientDevice):
         # Reset state
         self._reset_state()
 
-        _LOG.info(
-            "[%s] Disconnected in %.2fs", self.identifier, time.perf_counter() - t0
-        )
+        _LOG.info("[%s] Disconnected in %.2fs", self.identifier, time.perf_counter() - t0)
 
     def check_client_connected(self) -> bool:
         """
@@ -256,7 +250,7 @@ class PlexServer(ExternalClientDevice):
     # Helper methods
     # ─────────────────────────────────────────────────────────────────
 
-    def _create_task(self, coro):
+    def _create_task(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
         """Create a background task and track it."""
         task = self.event_loop.create_task(coro)
         self._background_tasks.add(task)
@@ -277,9 +271,7 @@ class PlexServer(ExternalClientDevice):
 
         # Wait specifically for the listen task so aiohttp can close its session cleanly.
         if self._listen_task is not None and not self._listen_task.done():
-            _LOG.debug(
-                "[%s] Waiting for listen task to finish gracefully...", self.identifier
-            )
+            _LOG.debug("[%s] Waiting for listen task to finish gracefully...", self.identifier)
             done, pending = await asyncio.wait({self._listen_task}, timeout=timeout)
             if pending:
                 _LOG.debug(
@@ -298,12 +290,12 @@ class PlexServer(ExternalClientDevice):
             await asyncio.gather(*self._background_tasks, return_exceptions=True)
             self._background_tasks.clear()
 
-    async def _wait_for_websocket_connection(self):
+    async def _wait_for_websocket_connection(self) -> None:
         """Wait for websocket to connect."""
         while self._client and self._client.state != STATE_CONNECTED:
             await asyncio.sleep(0.1)
 
-    async def _update_session_state(self):
+    async def _update_session_state(self) -> None:
         """Update session state asynchronously."""
         t0 = time.perf_counter()
         revision = self._session_revision
@@ -315,9 +307,7 @@ class PlexServer(ExternalClientDevice):
         self._session = session
         elapsed = time.perf_counter() - t0
         if self._session:
-            self._active_session_key = (
-                str(getattr(self._session, "sessionKey", "")) or None
-            )
+            self._active_session_key = str(getattr(self._session, "sessionKey", "")) or None
             title = getattr(self._session, "title", "unknown")
             _LOG.info(
                 "[%s] Active session found in %.2fs: %s",
@@ -347,9 +337,7 @@ class PlexServer(ExternalClientDevice):
                 duration / 1000 if isinstance(duration, (int, float)) else 0
             )
             self._attributes[MediaPlayerAttrs.MEDIA_TYPE] = media_type
-            self._attributes[MediaPlayerAttrs.MEDIA_TITLE] = getattr(
-                self._session, "title", ""
-            )
+            self._attributes[MediaPlayerAttrs.MEDIA_TITLE] = getattr(self._session, "title", "")
 
             artist, album = artist_album_labels(self._session)
             self._attributes[MediaPlayerAttrs.MEDIA_ARTIST] = artist
@@ -383,9 +371,7 @@ class PlexServer(ExternalClientDevice):
         self._attributes.update(
             {
                 MediaPlayerAttrs.MEDIA_IMAGE_URL: (
-                    PLACEHOLDER_IDLE
-                    if getattr(self._device_config, "show_placeholders", True)
-                    else ""
+                    PLACEHOLDER_IDLE if getattr(self._device_config, "show_placeholders", True) else ""
                 ),
                 MediaPlayerAttrs.MEDIA_TITLE: "",
                 MediaPlayerAttrs.MEDIA_ARTIST: "",
@@ -400,10 +386,7 @@ class PlexServer(ExternalClientDevice):
     async def _show_idle_after_delay(self, revision: int) -> None:
         """Switch to the idle placeholder if nothing has started playing after a short wait."""
         await asyncio.sleep(IDLE_DELAY_SECONDS)
-        if (
-            revision == self._session_revision
-            and self._attributes.get(MediaPlayerAttrs.STATE) == MediaStates.OFF
-        ):
+        if revision == self._session_revision and self._attributes.get(MediaPlayerAttrs.STATE) == MediaStates.OFF:
             self._set_idle_media()
             self.push_update()
 
@@ -442,11 +425,11 @@ class PlexServer(ExternalClientDevice):
             )
             return None
 
-    def get_state(self) -> MediaStates | object:
+    def get_state(self) -> MediaStates:
         """Get state of device."""
-        return self._attributes.get(MediaPlayerAttrs.STATE, MediaStates.OFF)  # type: ignore[return-value]
+        return self._attributes.get(MediaPlayerAttrs.STATE, MediaStates.OFF)
 
-    def _reset_state(self):
+    def _reset_state(self) -> None:
         self._active_session_key = None
         self._session = None
         self._session_revision += 1
@@ -464,7 +447,7 @@ class PlexServer(ExternalClientDevice):
             MediaPlayerAttrs.MEDIA_ALBUM: "",
         }
 
-    def _plex_ws_updates(self, msgtype, data, error) -> None:
+    def _plex_ws_updates(self, msgtype: str, data: Any, error: Any) -> None:
         """Handle WS Messages from PlexWebsocket."""
         # Handle connection state change signals from PlexWebsocket
         if msgtype == SIGNAL_CONNECTION_STATE:
@@ -480,10 +463,8 @@ class PlexServer(ExternalClientDevice):
                 case "playing" | "paused":
                     if data["PlaySessionStateNotification"]:
                         for item in data["PlaySessionStateNotification"]:
-                            if (
-                                item["clientIdentifier"]
-                                == self.device_config.identifier
-                                and self._follows_session(item)
+                            if item["clientIdentifier"] == self.device_config.identifier and self._follows_session(
+                                item
                             ):
                                 payload = item
                                 break
@@ -496,10 +477,7 @@ class PlexServer(ExternalClientDevice):
                                 str(payload.get("ratingKey") or ""),
                                 payload["state"],
                             )
-                            if (
-                                notification != self._session_notification
-                                or payload["state"] == "stopped"
-                            ):
+                            if notification != self._session_notification or payload["state"] == "stopped":
                                 self._session_revision += 1
                                 self._session_notification = notification
                             revision = self._session_revision
@@ -514,33 +492,19 @@ class PlexServer(ExternalClientDevice):
                             )
 
                             if play_state == "stopped":
-                                self._attributes[MediaPlayerAttrs.STATE] = (
-                                    MediaStates.OFF
-                                )
+                                self._attributes[MediaPlayerAttrs.STATE] = MediaStates.OFF
                                 self.push_update()
                                 self._create_task(self._show_idle_after_delay(revision))
                             elif play_state == "paused":
                                 media_position = view_offset / 1000
-                                self._attributes[MediaPlayerAttrs.STATE] = (
-                                    MediaStates.PAUSED
-                                )
+                                self._attributes[MediaPlayerAttrs.STATE] = MediaStates.PAUSED
                                 self._set_media_position(media_position)
-                                self._create_task(
-                                    self._fetch_session_details(
-                                        payload, self.identifier, revision
-                                    )
-                                )
+                                self._create_task(self._fetch_session_details(payload, self.identifier, revision))
                             elif play_state in ("playing", "buffering"):
                                 media_position = view_offset / 1000
-                                self._attributes[MediaPlayerAttrs.STATE] = (
-                                    MediaStates.PLAYING
-                                )
+                                self._attributes[MediaPlayerAttrs.STATE] = MediaStates.PLAYING
                                 self._set_media_position(media_position)
-                                self._create_task(
-                                    self._fetch_session_details(
-                                        payload, self.identifier, revision
-                                    )
-                                )
+                                self._create_task(self._fetch_session_details(payload, self.identifier, revision))
 
         if error:
             _LOG.warning("[%s] WebSocket error: %s", self.identifier, error)
@@ -557,11 +521,7 @@ class PlexServer(ExternalClientDevice):
         """
         key = str(payload.get("sessionKey") or "")
         state = payload.get("state")
-        if (
-            not key
-            or key == self._active_session_key
-            or self._active_session_key is None
-        ):
+        if not key or key == self._active_session_key or self._active_session_key is None:
             # Retain the stopped key so late notifications cannot adopt an old session.
             self._active_session_key = key or self._active_session_key
             return True
@@ -577,9 +537,7 @@ class PlexServer(ExternalClientDevice):
         )
         return False
 
-    async def _fetch_session_details(
-        self, payload: dict, identifier: str, revision: int
-    ):
+    async def _fetch_session_details(self, payload: dict, identifier: str, revision: int) -> None:
         """Fetch full session details without blocking the event loop."""
         t0 = time.perf_counter()
         _LOG.debug("[%s] Fetching session details...", identifier)
@@ -617,9 +575,7 @@ class PlexServer(ExternalClientDevice):
             # Build updated data with safe attribute access
             duration = getattr(session, "duration", 0)
             title = getattr(session, "title", "")
-            duration_seconds = int(
-                duration / 1000 if isinstance(duration, (int, float)) else 0
-            )
+            duration_seconds = int(duration / 1000 if isinstance(duration, (int, float)) else 0)
 
             # Update attributes dict
             self._attributes[MediaPlayerAttrs.MEDIA_DURATION] = duration_seconds
@@ -647,7 +603,7 @@ class PlexServer(ExternalClientDevice):
                 exc_info=True,
             )
 
-    def _get_artwork_url(self, session) -> str:
+    def _get_artwork_url(self, session: Any) -> str:
         """Get artwork URL based on configuration, falling back to the next best image."""
         try:
             if session.type == "episode":
@@ -673,7 +629,7 @@ class PlexServer(ExternalClientDevice):
             except (AttributeError, KeyError):
                 return ""
 
-    def get_artwork_url(self, item) -> str:
+    def get_artwork_url(self, item: Any) -> str:
         """Get configured artwork, optionally falling back to a media placeholder."""
         url = self._get_artwork_url(item)
         if not url and getattr(self._device_config, "show_placeholders", True):
@@ -685,9 +641,7 @@ class PlexServer(ExternalClientDevice):
         if path.startswith("data:"):
             return resized_placeholder(path, size)
         if self._plex:
-            return self._plex.transcodeImage(
-                path, height=size, width=size, minSize=False, upscale=False
-            )
+            return self._plex.transcodeImage(path, height=size, width=size, minSize=False, upscale=False)
         return self.build_plex_url(path)
 
     def build_plex_url(self, path: str) -> str:
@@ -716,9 +670,7 @@ class PlexServer(ExternalClientDevice):
                     self._players.append(player)
         return self._players
 
-    def get_session_by_client_id(
-        self, identifier, payload: dict | None = None
-    ) -> MediaContainer | None:
+    def get_session_by_client_id(self, identifier: str, payload: dict | None = None) -> PlexSession | None:
         """
         Get the session playing on this client.
 
@@ -742,10 +694,7 @@ class PlexServer(ExternalClientDevice):
             matches = [
                 session
                 for session in sessions
-                if any(
-                    p.machineIdentifier == identifier and p.local is True
-                    for p in session.players
-                )
+                if any(p.machineIdentifier == identifier and p.local is True for p in session.players)
             ]
             return pick_session(matches, payload)
         except Exception as ex:  # pylint: disable=broad-exception-caught
@@ -761,14 +710,14 @@ class PlexServer(ExternalClientDevice):
         """Get client from session for sending playback commands."""
         if self._session:
             try:
-                self._plex_client = self._session.player  # ty:ignore[unresolved-attribute]
+                self._plex_client = self._session.player
                 self._plex_client.proxyThroughServer(True, self._plex)
 
                 return self._plex_client
             except Exception as ex:  # pylint: disable=broad-exception-caught
                 _LOG.error(
                     "Unable to connect to client (%s) %s",
-                    self._session.player.device,  # ty:ignore[unresolved-attribute]
+                    self._session.player.device,
                     ex,
                 )
         # self.events.emit(DeviceEvents.UPDATE, self.identifier, {MediaAttr.STATE: self.get_state()})
@@ -873,24 +822,24 @@ class PlexServer(ExternalClientDevice):
         return self._device_config.identifier
 
     @property
-    def state(self) -> MediaStates | object:
+    def state(self) -> MediaStates:
         """Return the cached state of the device."""
         return self.get_state()
 
     @property
-    def is_volume_muted(self) -> bool | object:
+    def is_volume_muted(self) -> bool:
         """Return boolean if volume is currently muted."""
-        return self._attributes.get(MediaPlayerAttrs.MUTED, False)  # type: ignore[return-value]
+        return self._attributes.get(MediaPlayerAttrs.MUTED, False)
 
     @property
-    def volume_level(self) -> float | object:
+    def volume_level(self) -> float:
         """Volume level of the media player (0..100)."""
-        return self._attributes.get(MediaPlayerAttrs.VOLUME, 0)  # type: ignore[return-value]
+        return self._attributes.get(MediaPlayerAttrs.VOLUME, 0)
 
     @property
-    def media_image_url(self) -> str | object:
+    def media_image_url(self) -> str:
         """Image url of current playing media."""
-        return self._attributes.get(MediaPlayerAttrs.MEDIA_IMAGE_URL, "")  # type: ignore[return-value]
+        return self._attributes.get(MediaPlayerAttrs.MEDIA_IMAGE_URL, "")
 
     @property
     def client(self) -> PlexClient | None:

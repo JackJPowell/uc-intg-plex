@@ -5,12 +5,58 @@ description = "A Python integration for Plex, providing APIs and tools to intera
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-"ucapi==0.7.0",
-"ucapi-framework==1.9.11",
-"aiohttp>=3.9.3,<4.0.0",
-"plexapi>=4.18.0,<5.0.0",
-"plexwebsocket>=0.0.14,<0.1.0",
-"pillow>=11.1.0,<12.0.0",
-"pyee>=9.0",
-"packaging>=25.0",
-"pydantic"] 
+    "ucapi==0.8.0",
+    "ucapi-framework==1.10.0",
+    "aiohttp>=3.9.3,<4.0.0",
+    "plexapi>=4.18.0,<5.0.0",
+    "plexwebsocket>=0.0.14,<0.1.0",
+    "pillow>=11.1.0,<12.0.0",
+    "pyee>=9.0",
+    "packaging>=25.0",
+    "pydantic",
+]
+
+[dependency-groups]
+test = ["pytest", "pytest-cov"]
+lint = ["ruff"]
+typing = ["mypy"]
+build = ["pyinstaller>=6,<7", "pip-licenses"]
+dev = [
+  "pylint", "flake8-docstrings", "flake8", "black", "isort",
+  {include-group = "test"},
+  {include-group = "lint"},
+  {include-group = "typing"},
+]
+
+[tool.ruff]
+# Match the minimum supported version in requires-python (uv uses 3.14 locally).
+target-version = "py311"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["browser", "const", "driver", "media_player", "remote", "setup", "plex", "now_playing", "placeholders"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["intg-plex"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# These pinned UC libraries have annotations but do not ship py.typed markers.
+# Analyze their source so application calls are still checked.
+module = ["ucapi", "ucapi.*", "ucapi_framework", "ucapi_framework.*"]
+follow_untyped_imports = true
+
+[[tool.mypy.overrides]]
+# plexwebsocket has no py.typed marker; inspect its installed source.
+module = ["plexwebsocket"]
+follow_untyped_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["intg-plex"]

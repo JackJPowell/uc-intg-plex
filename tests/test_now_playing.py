@@ -15,6 +15,12 @@ from xml.etree.ElementTree import fromstring
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "intg-plex"))
 
+from PIL import Image
+from plexapi.client import PlexClient
+from plexapi.server import PlexServer as PlexApiServer
+from ucapi.media_player import Attributes as Attrs
+from ucapi.media_player import States
+
 import browser
 from const import PlexConfig
 from media_player import PlexMediaPlayer
@@ -25,13 +31,8 @@ from now_playing import (
     media_content_type,
     pick_session,
 )
-from PIL import Image
 from plex import PlexServer
-from plexapi.client import PlexClient
-from plexapi.server import PlexServer as PlexApiServer
 from setup import PlexSetupFlow
-from ucapi.media_player import Attributes as Attrs
-from ucapi.media_player import States
 
 
 def config(**kwargs):
@@ -88,9 +89,7 @@ class ArtworkTests(unittest.TestCase):
         ):
             with self.subTest(selection=selection):
                 self.assertEqual(episode_artwork_path(item, selection), path)
-        live = SimpleNamespace(
-            type="episode", grandparentThumb="https://guide.test/poster"
-        )
+        live = SimpleNamespace(type="episode", grandparentThumb="https://guide.test/poster")
         server = device(tv_selection="tv-poster-episode")
         self.assertEqual(server.get_artwork_url(live), live.grandparentThumb)
         self.assertNotIn("X-Plex-Token", server.get_artwork_url(live))
@@ -130,9 +129,7 @@ class ArtworkTests(unittest.TestCase):
         self.assertTrue(PlexConfig(**values).show_placeholders)
         server = device()
         del server._device_config.show_placeholders
-        self.assertTrue(
-            server.get_artwork_url(SimpleNamespace(type="movie")).startswith("data:")
-        )
+        self.assertTrue(server.get_artwork_url(SimpleNamespace(type="movie")).startswith("data:"))
 
     def test_disabling_placeholders_clears_all_images_and_labels(self):
         server = device(show_placeholders=False)
@@ -170,9 +167,7 @@ class ArtworkTests(unittest.TestCase):
                 if item_type == "idle":
                     server._set_idle_media()
                 else:
-                    server._attributes[Attrs.MEDIA_IMAGE_URL] = server.get_artwork_url(
-                        SimpleNamespace(type=item_type)
-                    )
+                    server._attributes[Attrs.MEDIA_IMAGE_URL] = server.get_artwork_url(SimpleNamespace(type=item_type))
                 attrs = server.get_media_player_attributes()
                 for attribute, size in IMAGE_SIZES.items():
                     data = base64.b64decode(attrs[attribute].split(",", 1)[1])
@@ -199,18 +194,12 @@ class ArtworkTests(unittest.TestCase):
         self.assertEqual(media_content_type(SimpleNamespace(type="movie")), "movie")
 
     def test_session_selection_and_unmatched_notification(self):
-        old = SimpleNamespace(
-            sessionKey=1, ratingKey=10, players=[SimpleNamespace(state="paused")]
-        )
-        new = SimpleNamespace(
-            sessionKey=2, ratingKey=20, players=[SimpleNamespace(state="playing")]
-        )
+        old = SimpleNamespace(sessionKey=1, ratingKey=10, players=[SimpleNamespace(state="paused")])
+        new = SimpleNamespace(sessionKey=2, ratingKey=20, players=[SimpleNamespace(state="playing")])
         self.assertIs(pick_session([old, new]), new)
         self.assertIs(pick_session([old, new], {"sessionKey": "2"}), new)
         self.assertIs(pick_session([old, new], {"ratingKey": "10"}), old)
-        self.assertIsNone(
-            pick_session([old, new], {"sessionKey": "3", "ratingKey": "30"})
-        )
+        self.assertIsNone(pick_session([old, new], {"sessionKey": "3", "ratingKey": "30"}))
 
 
 class AsyncTests(unittest.IsolatedAsyncioTestCase):
@@ -261,9 +250,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 def play(mtype):
                     calls.append(("play", mtype))
 
-                server._plex_client = SimpleNamespace(
-                    sendCommand=Mock(side_effect=error), pause=pause, play=play
-                )
+                server._plex_client = SimpleNamespace(sendCommand=Mock(side_effect=error), pause=pause, play=play)
                 await server.async_toggle_play_pause()
                 self.assertEqual(calls, [("pause", "music")])
 
@@ -281,9 +268,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
 
         for transition in ("live", "idle", "reset"):
             with self.subTest(transition=transition):
-                server._attributes.update(
-                    {Attrs.STATE: States.PLAYING, Attrs.MEDIA_DURATION: 100}
-                )
+                server._attributes.update({Attrs.STATE: States.PLAYING, Attrs.MEDIA_DURATION: 100})
                 server._set_media_position(10)
                 await entity.sync_state()
                 self.assertTrue(entity.attributes[Attrs.MEDIA_POSITION_UPDATED_AT])
@@ -296,9 +281,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                     server._reset_state()
                 await entity.sync_state()
                 self.assertEqual(entity.attributes[Attrs.MEDIA_POSITION_UPDATED_AT], "")
-                self.assertEqual(
-                    registry.update_attributes.call_args.args[1][Attrs.MEDIA_POSITION_UPDATED_AT], ""
-                )
+                self.assertEqual(registry.update_attributes.call_args.args[1][Attrs.MEDIA_POSITION_UPDATED_AT], "")
 
     async def test_position_events_do_not_starve_metadata_fetches(self):
         server = device()
@@ -327,7 +310,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
                 task.close()
 
     async def test_setup_preserves_preferences_and_saves_placeholder_setting(self):
-        flow = PlexSetupFlow.__new__(PlexSetupFlow)
+        flow = PlexSetupFlow(Mock(), driver=Mock())
         current = config(
             tv_selection="tv-poster-episode",
             movie_selection="movie-art",
@@ -335,9 +318,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         )
         form = await flow.get_additional_configuration_screen(current, {})
         fields = {setting["id"]: setting["field"] for setting in form.settings}
-        self.assertEqual(
-            fields["tv_selection"]["dropdown"]["value"], "tv-poster-episode"
-        )
+        self.assertEqual(fields["tv_selection"]["dropdown"]["value"], "tv-poster-episode")
         self.assertEqual(fields["movie_selection"]["dropdown"]["value"], "movie-art")
         self.assertFalse(fields["show_placeholders"]["checkbox"]["value"])
         flow._pending_device_config = current
@@ -409,9 +390,7 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         await server._update_session_state()
         self.assertEqual(server._active_session_key, "5")
         self.assertEqual(server._attributes[Attrs.MEDIA_POSITION], 12)
-        self.assertFalse(
-            server._follows_session({"sessionKey": "4", "state": "stopped"})
-        )
+        self.assertFalse(server._follows_session({"sessionKey": "4", "state": "stopped"}))
 
     async def test_old_idle_timer_does_not_clear_newer_stop(self):
         server = device()

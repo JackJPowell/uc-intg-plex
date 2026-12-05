@@ -1,4 +1,4 @@
-version: '3.4'
+# Retain the existing project name so simulator-data keeps its volume identity.
 name: integration-jvc
 
 services:
@@ -19,7 +19,9 @@ services:
        context: ../
        dockerfile: ./dev/Dockerfile
      hostname: jvc
-     command: bash -c "UC_INTEGRATION_INTERFACE=$(hostname -i) nodemon -e py,json --exec 'python3 -u' intg-jvc/driver.py"
+     command: >-
+       bash -c "export UC_INTEGRATION_INTERFACE=$$(hostname -i);
+       exec nodemon -e py,json --exec '/opt/venv/bin/python -u' intg-plex/driver.py"
      volumes:
        - ../:/app
 

@@ -63,3 +63,23 @@ services:
       - UC_INTEGRATION_HTTP_PORT=9090
     restart: unless-stopped
 ```
+
+### Upgrading existing containers
+
+Dependencies are installed in `/opt/venv` during the image build. Startup uses
+`/opt/venv/bin/python -u intg-plex/driver.py` explicitly. If an existing deployment
+preserves a custom command, remove that override or replace it with this command.
+Recreate the container with the existing `/config` volume to retain configuration.
+
+### Development and releases
+
+Use Python 3.14 and uv:
+
+```shell
+uv sync --locked
+uv run --locked python intg-plex/driver.py
+```
+
+See [development instructions](docs/code_guidelines.md) and
+[release instructions](docs/releasing.md). Dependencies are declared in
+`pyproject.toml` and locked in `uv.lock` for local development, CI, and Docker.

@@ -1,5 +1,5 @@
 #!/bin/bash
+set -e
 
-cd /usr/src/app
-pip install --no-cache-dir -q -r requirements.txt
-python intg-plex/driver.py
+cd /app
+exec /opt/venv/bin/python -u intg-plex/driver.py "$@"

@@ -9,19 +9,28 @@ from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "intg-plex"))
 
+from plexwebsocket import STATE_CONNECTED
+
 from const import PlexConfig
 from plex import PlexServer
-from plexwebsocket import STATE_CONNECTED
 
 
 class ConnectionTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.device = PlexServer(PlexConfig(
-            identifier="player", name="Plex", address="10.0.0.10",
-            username="", password="", auth_token="test", server_name="",
-            port="32400", tv_selection="tv-poster-series",
-            movie_selection="movie-poster",
-        ))
+        self.device = PlexServer(
+            PlexConfig(
+                identifier="player",
+                name="Plex",
+                address="10.0.0.10",
+                username="",
+                password="",
+                auth_token="test",
+                server_name="",
+                port="32400",
+                tv_selection="tv-poster-series",
+                movie_selection="movie-poster",
+            )
+        )
         self.addAsyncCleanup(self.device.disconnect)
 
     async def test_framework_connects_at_startup_and_after_standby(self):
@@ -62,8 +71,12 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             recovered.set()
 
         with (
-            patch.object(self.device, "create_client", new_callable=AsyncMock,
-                         side_effect=[ConnectionError("Network is unreachable"), Mock()]) as create,
+            patch.object(
+                self.device,
+                "create_client",
+                new_callable=AsyncMock,
+                side_effect=[ConnectionError("Network is unreachable"), Mock()],
+            ) as create,
             patch.object(self.device, "connect_client", side_effect=connected),
             patch.object(self.device, "disconnect_client", new_callable=AsyncMock),
         ):
@@ -85,8 +98,12 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             await wait_for_stop()
 
         with (
-            patch.object(self.device, "create_client", new_callable=AsyncMock,
-                         side_effect=ConnectionError("Network is unreachable")) as create,
+            patch.object(
+                self.device,
+                "create_client",
+                new_callable=AsyncMock,
+                side_effect=ConnectionError("Network is unreachable"),
+            ) as create,
             patch.object(self.device._stop_watchdog, "wait", side_effect=wait_for_retry),
             patch.object(self.device, "_cleanup_client", new_callable=AsyncMock) as cleanup,
         ):
@@ -103,8 +120,9 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_websocket_timeout_is_a_failed_connection(self):
         self.device._client = SimpleNamespace(listen=AsyncMock(), close=Mock())
-        with patch.object(self.device, "_wait_for_websocket_connection",
-                          new_callable=AsyncMock, side_effect=TimeoutError):
+        with patch.object(
+            self.device, "_wait_for_websocket_connection", new_callable=AsyncMock, side_effect=TimeoutError
+        ):
             with self.assertRaisesRegex(ConnectionError, "WebSocket connection timed out"):
                 await self.device.connect_client()
 

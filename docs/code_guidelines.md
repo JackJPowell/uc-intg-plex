@@ -1,48 +1,55 @@
-# Code Style
+# Development
 
-- Code line length: 120
-- Use double quotes as default (don't mix and match for simple quoting, checked with pylint).
-- Configuration:
-    - `.pylint.rc` for pylint
-    - `setup.cfg` for flake8 and isort
-
-## Tooling
-
-Install all code linting tools:
+Use Python 3.14 and uv. From the repository root:
 
 ```shell
-pip3 install -r test-requirements.txt
+uv sync --locked
+uv run --locked python intg-plex/driver.py
 ```
 
-### Verify
+`pyproject.toml` declares dependencies; commit it with `uv.lock`. Add runtime libraries
+with `uv add LIBRARY` and developer tools with `uv add --dev TOOL`. Do not maintain
+separate requirements files. Use `uv lock --upgrade-package PACKAGE` for selective
+updates, then test imports and behavior on Python 3.14.
 
-The following tests are run as GitHub action for each push on the main branch and for pull requests.
-They can also be run anytime on a local developer machine:
-```shell
-python -m pylint intg-jvc
-python -m flake8 intg-jvc --count --show-source --statistics
-python -m isort intg-jvc/. --check --verbose 
-python -m black intg-jvc --check --verbose --line-length 120
-```
+The `test`, `lint`, and `typing` groups mirror uc-intg-demo and are included in `dev`,
+which also retains the existing lint and format tools. Packaging tools stay in the
+separate `build` group so normal development and production omit them.
 
-Linting integration in PyCharm/IntelliJ IDEA:
-1. Install plugin [Pylint](https://plugins.jetbrains.com/plugin/11084-pylint)
-2. Open Pylint window and run a scan: `Check Module` or `Check Current File`
+# Code style and checks
 
-### Format Code
-```shell
-python -m black intg-jvc --line-length 120
-```
-
-PyCharm/IntelliJ IDEA integration:
-1. Go to `Preferences or Settings -> Tools -> Black`
-2. Configure:
-- Python interpreter
-- Use Black formatter: `On code reformat` & optionally `On save`
-- Arguments: `--line-length 120`
-
-### Sort Imports
+Keep lines within 120 characters and use double quotes. Ruff, mypy, and pytest
+settings live in `pyproject.toml`, adapted from uc-intg-demo to the Plex source tree.
+The Python 3.11 analysis target matches the declared minimum supported version.
 
 ```shell
-python -m isort intg-jvc/.
+uv run --locked pytest
+uv run --locked ruff check intg-plex tests
+uv run --locked ruff format --check intg-plex tests
+uv run --locked mypy
 ```
+
+The existing tools remain available:
+
+```shell
+uv run --locked pylint intg-plex
+uv run --locked flake8 intg-plex --max-line-length 120 --count --show-source --statistics
+uv run --locked isort intg-plex --profile black --check --verbose
+uv run --locked black intg-plex --check --verbose --line-length 120
+```
+
+For editor integration, select `.venv/bin/python`. Apply formatting only to files
+being changed; adopting the tool defaults does not require reformatting the project.
+
+# Development containers
+
+```shell
+docker compose -f dev/docker-compose.yml up --build
+```
+
+The Plex service watches Python and JSON files with nodemon. It runs
+`/opt/venv/bin/python` explicitly, and `/opt/venv` remains available when source is
+mounted at `/app`. Rebuild after dependency changes. When changing Python versions,
+update `.python-version` and both Docker base images together.
+
+See [release instructions](releasing.md) for native builds and acceptance checks.
