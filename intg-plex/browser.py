@@ -136,17 +136,16 @@ async def browse(server: "PlexServer", options: BrowseOptions) -> BrowseResults:
     )
     page: int = int((paging.page if paging and paging.page else None) or 1)
 
-    plex = server._plex  # pylint: disable=protected-access
+    plex = server._plex
     if plex is None:
         _LOG.warning("browse_media called but Plex server is not connected")
         return _empty_response()
 
     try:
-        return await server.event_loop.run_in_executor(
-            None,
+        return await server.run_blocking(
             lambda: _browse_sync(server, plex, media_id, media_type, page, limit),
         )
-    except Exception as ex:  # pylint: disable=broad-exception-caught
+    except Exception as ex:
         _LOG.error(
             "Error browsing media (media_id=%s media_type=%s): %s",
             media_id,
@@ -177,16 +176,15 @@ async def search(server: "PlexServer", options: SearchOptions) -> SearchResults:
     if not query:
         return SearchResults(media=[], pagination=Pagination(limit=0, page=1, count=0))
 
-    plex = server._plex  # pylint: disable=protected-access
+    plex = server._plex
     if plex is None:
         return SearchResults(media=[], pagination=Pagination(limit=0, page=1, count=0))
 
     try:
-        return await server.event_loop.run_in_executor(
-            None,
+        return await server.run_blocking(
             lambda: _search_sync(server, plex, query, media_id, media_type, page, limit),
         )
-    except Exception as ex:  # pylint: disable=broad-exception-caught
+    except Exception as ex:
         _LOG.error("Error searching media (query=%s): %s", query, ex, exc_info=True)
         return SearchResults(media=[], pagination=Pagination(limit=0, page=1, count=0))
 
@@ -809,7 +807,7 @@ def _search_sync(
         try:
             section: LibrarySection = plex.library.sectionByID(int(media_id))
             raw = section.search(title=query, maxresults=200)
-        except Exception:  # pylint: disable=broad-exception-caught
+        except Exception:
             raw = plex.library.search(title=query, maxresults=200)
     else:
         raw = plex.library.search(title=query, maxresults=200)

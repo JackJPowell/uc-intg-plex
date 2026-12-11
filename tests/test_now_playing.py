@@ -61,6 +61,8 @@ def device(**kwargs):
     server._active_session_key = "new"
     server._session_revision = 1
     server._session_notification = None
+    server._accept_work = True
+    server._executor_futures = set()
     server._session = None
     server._plex_client = None
     api = PlexApiServer.__new__(PlexApiServer)

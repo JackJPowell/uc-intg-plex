@@ -5,8 +5,9 @@ Keep the version in `driver.json` and `pyproject.toml` consistent and add notes 
 check.
 
 Like uc-intg-demo, `.github/workflows/build.yml` calls the shared
-[uc-intg-build workflow](https://github.com/JackJPowell/uc-intg-build/blob/v1/.github/workflows/build.yml)
-at `@v1`. The shared workflow runs pytest, Ruff lint/format, and mypy before building
+[uc-intg-build workflow](https://github.com/JackJPowell/uc-intg-build/blob/v1.0.1/.github/workflows/build.yml)
+at `@v1.0.1`. The shared workflow supports ty; this project runs pytest, Ruff
+lint/format, and ty before building
 and validating the device archive, then publishes Docker images and a GitHub release
 for an eligible release event. GitHub Actions permissions are scoped in the caller.
 
@@ -82,7 +83,7 @@ uv lock --check
 uv run --locked pytest
 uv run --locked ruff check .
 uv run --locked ruff format --check .
-uv run --locked mypy
+uv run --locked ty check
 git diff --check
 ```
 
@@ -97,8 +98,8 @@ and installer checksums. A Bookworm x86_64 frozen smoke build started successful
 and its 127 ELF files met the glibc ceiling. The separate host-built smoke bundle
 required GLIBC_2.42 and is unsuitable for release.
 
-After the shared-workflow and typing updates, mypy reports no issues in nine source
-files; Ruff lint/format, actionlint, and all 26 tests (plus 15 subtests) pass.
-The updated frozen driver also starts successfully in a network-isolated container. Hosted execution
-of the shared workflow and glibc 2.38 device validation remain outstanding. No images,
-tags, or releases were published during local validation.
+For the framework 1.12.5 lifecycle update, pytest passes 43 tests plus 17 subtests,
+Ruff lint and formatting pass, and ty checks the integration source successfully.
+Tests use controlled WebSocket and HTTP boundaries; no live Plex server was used.
+See [device lifecycle](code_guidelines.md#device-lifecycle) for the contracts and resource ownership.
+Hosted execution of workflow v1.0.1 and physical-device validation remain outstanding.

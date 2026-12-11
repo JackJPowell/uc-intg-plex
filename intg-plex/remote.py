@@ -52,8 +52,8 @@ class PlexRemote(RemoteEntity):
             features,
             attributes,
             simple_commands=PLEX_REMOTE_SIMPLE_COMMANDS,
-            button_mapping=PLEX_REMOTE_BUTTONS_MAPPING,  # ty:ignore[invalid-argument-type]
-            ui_pages=PLEX_REMOTE_UI_PAGES,  # ty:ignore[invalid-argument-type]
+            button_mapping=PLEX_REMOTE_BUTTONS_MAPPING,
+            ui_pages=PLEX_REMOTE_UI_PAGES,
             cmd_handler=self.command_handler,
         )
 

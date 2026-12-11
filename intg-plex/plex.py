@@ -8,12 +8,15 @@ import asyncio
 import logging
 import time
 from asyncio import AbstractEventLoop
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypeVar
 
+import aiohttp
+import requests
 from plexapi.base import PlexSession
 from plexapi.client import ClientTimeline
+from plexapi.exceptions import PlexApiException
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexClient
 from plexapi.server import PlexServer as PlexApiServer
@@ -40,7 +43,7 @@ from placeholders import PLACEHOLDER_IDLE
 
 _LOG = logging.getLogger(__name__)
 
-_STATE_STOPPED = "stopped"  # plexwebsocket STATE_STOPPED constant
+_T = TypeVar("_T")
 DEFAULT_TIMEOUT = 8.0
 WEBSOCKET_WATCHDOG_INTERVAL = 10
 CONNECTION_RETRIES = 10
@@ -85,8 +88,11 @@ class PlexServer(ExternalClientDevice):
         self._session_notification: tuple | None = None
         self._background_tasks: set[asyncio.Task] = set()
         self._listen_task: asyncio.Task | None = None
-        self._connect_lock = asyncio.Lock()
-        self._connect_client_lock = asyncio.Lock()
+        self._websocket_session: aiohttp.ClientSession | None = None
+        self._http_session: requests.Session | None = None
+        self._executor_futures: set[asyncio.Future[Any]] = set()
+        self._accept_work = True
+        self._websocket_ready = asyncio.Event()
 
         # State stored as a plain dict keyed by MediaPlayer Attributes enum.
         # Entities read from get_media_player_attributes(); device calls push_update().
@@ -110,141 +116,78 @@ class PlexServer(ExternalClientDevice):
     # ─────────────────────────────────────────────────────────────────
 
     async def create_client(self) -> PlexWebsocket:
-        """
-        Create the PlexWebsocket client instance.
-
-        This also establishes the HTTP connection to the Plex server.
-        """
-        if self._connect_lock.locked():
-            _LOG.warning(
-                "[%s] Connection already in progress, waiting for lock...",
-                self.identifier,
+        """Create owned sessions; framework serializes this with recovery and cleanup."""
+        self._accept_work = True
+        self._websocket_ready.clear()
+        self._http_session = requests.Session()
+        try:
+            self._plex = await self.run_blocking(self._get_plex_server)
+            if self._plex is None:
+                raise ConnectionError(f"Failed to connect to Plex server at {self.address}")
+            # Supply the session: plexwebsocket neither closes it nor cleans it up
+            # if its constructor fails after allocating one internally.
+            self._websocket_session = aiohttp.ClientSession()
+            return PlexWebsocket(
+                plex_server=self._plex,
+                callback=self._plex_ws_updates,
+                subscriptions=["playing", "status", "progress"],
+                session=self._websocket_session,
             )
-
-        async with self._connect_lock:
-            return await self._create_client_locked()
-
-    async def _create_client_locked(self) -> PlexWebsocket:
-        """Inner create_client logic, always called with _connect_lock held."""
-        if self._client is not None:
-            if self._client.state != _STATE_STOPPED:
-                # Client is brand-new, starting, or connected — reuse it.
-                # This handles the framework's double create_client call: the second
-                # call should not close the client that the first call is still setting up.
-                _LOG.debug(
-                    "[%s] WebSocket client already in state=%s, reusing",
-                    self.identifier,
-                    self._client.state,
-                )
-                return self._client
-            # Client is stopped (stale from a previous session) — clean up and reconnect.
-            _LOG.debug(
-                "[%s] Closing stale WebSocket client before new connection",
-                self.identifier,
-            )
-            await self._close_websocket_gracefully()
-
-        t0 = time.perf_counter()
-        _LOG.info("[%s] Connecting to Plex server...", self.identifier)
-
-        # Run blocking HTTP connection in executor to avoid blocking the event loop
-        self._plex = await self.event_loop.run_in_executor(None, self._get_plex_server)
-
-        if not self._plex:
-            elapsed = time.perf_counter() - t0
-            _LOG.error("[%s] Server connection failed after %.2fs", self.identifier, elapsed)
-            raise ConnectionError(f"Failed to connect to Plex server at {self.address}")
-
-        _LOG.info(
-            "[%s] Server connected in %.2fs, creating WebSocket client",
-            self.identifier,
-            time.perf_counter() - t0,
-        )
-
-        # Create the websocket client
-        return PlexWebsocket(
-            plex_server=self._plex,
-            callback=self._plex_ws_updates,
-            subscriptions=["playing", "status", "progress"],
-        )
+        except BaseException:
+            # Ownership has not yet transferred to ExternalClientDevice.
+            await self.cleanup_resources()
+            raise
 
     async def connect_client(self) -> None:
-        """
-        Connect the PlexWebsocket client and set up event handlers.
-
-        The PlexWebsocket.listen() method starts the connection.
-        """
-        if self._connect_client_lock.locked():
-            _LOG.debug(
-                "[%s] connect_client already in progress, skipping duplicate call",
-                self.identifier,
-            )
-            return
-
-        async with self._connect_client_lock:
-            t0 = time.perf_counter()
-            _LOG.info("[%s] Starting WebSocket listen...", self.identifier)
-
-            # Start listening (this runs in background)
-            # Track separately so _close_websocket_gracefully only waits for this task.
-            self._listen_task = self.event_loop.create_task(self._client.listen())
-
-            # Wait for websocket to connect with timeout
-            try:
-                await asyncio.wait_for(self._wait_for_websocket_connection(), timeout=5.0)
-                _LOG.info(
-                    "[%s] WebSocket connected in %.2fs",
-                    self.identifier,
-                    time.perf_counter() - t0,
-                )
-            except TimeoutError:
-                _LOG.warning(
-                    "[%s] WebSocket connection timed out after %.2fs",
-                    self.identifier,
-                    time.perf_counter() - t0,
-                )
-                raise ConnectionError("Plex WebSocket connection timed out") from None
-
-            # Get initial session state
-            t1 = time.perf_counter()
-            _LOG.debug("[%s] Fetching initial session state...", self.identifier)
-            await self._update_session_state()
-            _LOG.info(
-                "[%s] Initial session state fetched in %.2fs (state=%s, total=%.2fs)",
-                self.identifier,
-                time.perf_counter() - t1,
-                self._attributes.get(MediaPlayerAttrs.STATE),
-                time.perf_counter() - t0,
-            )
-
-            _LOG.debug("[%s] WebSocket state: %s", self.identifier, self._client.state)
+        """Return only after transport and the required initial session snapshot are ready."""
+        self._listen_task = self.event_loop.create_task(self._client.listen())
+        try:
+            await asyncio.wait_for(self._wait_for_websocket_connection(), timeout=5.0)
+        except TimeoutError:
+            raise ConnectionError("Plex WebSocket connection timed out") from None
+        await self._update_session_state()
+        if not self.check_client_connected():
+            raise ConnectionError("Plex WebSocket ended during initialization")
 
     async def disconnect_client(self) -> None:
-        """
-        Disconnect the PlexWebsocket client.
-        """
-        t0 = time.perf_counter()
-        _LOG.info("[%s] Disconnecting...", self.identifier)
-
-        # Signal stop and wait for listen() to clean up its aiohttp session gracefully
-        await self._close_websocket_gracefully()
-
-        # Clear player client reference
-        if self._plex_client:
+        """Stop callbacks and workers before cleanup_resources closes their sessions."""
+        self._accept_work = False
+        try:
+            await self._close_websocket_gracefully()
+        finally:
             self._plex_client = None
+            self._reset_state()
 
-        # Reset state
-        self._reset_state()
-
-        _LOG.info("[%s] Disconnected in %.2fs", self.identifier, time.perf_counter() - t0)
+    async def cleanup_resources(self) -> None:
+        """Release owned resources after transport cleanup, including partial creation."""
+        self._accept_work = False
+        # A cancelled executor await does not stop its thread. Drain the shielded
+        # futures before closing the HTTP session or allowing another generation.
+        if self._executor_futures:
+            await asyncio.gather(*self._executor_futures, return_exceptions=True)
+            self._executor_futures.clear()
+        try:
+            if self._websocket_session is not None:
+                await self._websocket_session.close()
+        finally:
+            self._websocket_session = None
+            try:
+                if self._http_session is not None:
+                    self._http_session.close()
+            finally:
+                self._http_session = None
+                self._plex = None
+                self._plex_client = None
+                self._reset_state()
 
     def check_client_connected(self) -> bool:
-        """
-        Check if the PlexWebsocket is connected.
-
-        This queries the actual connection state of the websocket.
-        """
-        return self._client is not None and self._client.state == STATE_CONNECTED
+        """A connected flag is insufficient if the library's listener has exited."""
+        return (
+            self._client is not None
+            and self._client.state == STATE_CONNECTED
+            and self._listen_task is not None
+            and not self._listen_task.done()
+        )
 
     # ─────────────────────────────────────────────────────────────────
     # Helper methods
@@ -257,51 +200,58 @@ class PlexServer(ExternalClientDevice):
         task.add_done_callback(self._background_tasks.discard)
         return task
 
-    async def _close_websocket_gracefully(self, timeout: float = 2.0) -> None:
-        """
-        Cleanly close the WebSocket by signalling stop, then waiting for the
-        listen() coroutine to exit naturally so aiohttp can close its session.
-        Force-cancels remaining tasks if they don't finish within *timeout* seconds.
-        """
-        if self._client is not None:
-            try:
-                self._client.close()  # sets the internal stop flag
-            except Exception:  # pylint: disable=broad-exception-caught
-                pass
+    async def run_blocking(self, function: Callable[..., _T], *args: Any) -> _T:
+        """Track executor work through caller cancellation so cleanup can drain it."""
+        if not self._accept_work:
+            raise ConnectionError("Plex resources are closing")
+        future = self.event_loop.run_in_executor(None, function, *args)
+        self._executor_futures.add(future)
 
-        # Wait specifically for the listen task so aiohttp can close its session cleanly.
-        if self._listen_task is not None and not self._listen_task.done():
-            _LOG.debug("[%s] Waiting for listen task to finish gracefully...", self.identifier)
-            done, pending = await asyncio.wait({self._listen_task}, timeout=timeout)
-            if pending:
-                _LOG.debug(
-                    "[%s] Listen task still running after %.1fs, force-cancelling",
-                    self.identifier,
-                    timeout,
-                )
-                self._listen_task.cancel()
-                await asyncio.gather(self._listen_task, return_exceptions=True)
-        self._listen_task = None
+        # Retrieve failures even if the awaiter was cancelled (e.g. timeline timeout).
+        def finished(done: asyncio.Future[Any]) -> None:
+            self._executor_futures.discard(done)
+            if not done.cancelled():
+                done.exception()
 
-        # Cancel any in-flight fetch tasks immediately (don't wait for them).
-        if self._background_tasks:
-            for task in self._background_tasks:
+        future.add_done_callback(finished)
+        return await asyncio.shield(future)
+
+    async def _close_websocket_gracefully(self) -> None:
+        """Cancel and await all consumers; close() alone cannot unblock an idle socket."""
+        tasks = set(self._background_tasks)
+        if self._listen_task is not None:
+            tasks.add(self._listen_task)
+        try:
+            if self._client is not None:
+                self._client.close()
+        finally:
+            for task in tasks:
                 task.cancel()
-            await asyncio.gather(*self._background_tasks, return_exceptions=True)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            for result in results:
+                if isinstance(result, Exception):
+                    _LOG.warning("[%s] Plex worker ended with error: %s", self.identifier, result)
+            self._listen_task = None
             self._background_tasks.clear()
 
     async def _wait_for_websocket_connection(self) -> None:
-        """Wait for websocket to connect."""
-        while self._client and self._client.state != STATE_CONNECTED:
-            await asyncio.sleep(0.1)
+        """Wait for the connected callback or fail promptly if listen() terminates."""
+        if self._listen_task is None:
+            raise ConnectionError("Plex WebSocket listener was not started")
+        ready = self.event_loop.create_task(self._websocket_ready.wait())
+        try:
+            await asyncio.wait({ready, self._listen_task}, return_when=asyncio.FIRST_COMPLETED)
+            if not self.check_client_connected():
+                raise ConnectionError("Plex WebSocket listener stopped before connection")
+        finally:
+            ready.cancel()
+            await asyncio.gather(ready, return_exceptions=True)
 
     async def _update_session_state(self) -> None:
         """Update session state asynchronously."""
         t0 = time.perf_counter()
         revision = self._session_revision
-        session = await self.event_loop.run_in_executor(
-            None, self.get_session_by_client_id, self.device_config.identifier
-        )
+        session = await self.run_blocking(self.get_session_by_client_id, self.device_config.identifier)
         if revision != self._session_revision:
             return
         self._session = session
@@ -404,10 +354,23 @@ class PlexServer(ExternalClientDevice):
         t0 = time.perf_counter()
         try:
             if config.auth_token:
-                server = PlexApiServer(baseurl=url, token=config.auth_token, timeout=5)
+                server = PlexApiServer(baseurl=url, token=config.auth_token, timeout=5, session=self._http_session)
             else:
-                account = MyPlexAccount(config.username, config.password)
-                server = account.resource(config.server_name).connect()
+                account = MyPlexAccount(config.username, config.password, session=self._http_session, timeout=5)
+                resource = account.resource(config.server_name)
+                # resource.connect() can return while its fast-connect threads still
+                # use the session. Keep all dialing inside our tracked executor job.
+                server = None
+                for endpoint in resource.preferred_connections():
+                    try:
+                        server = PlexApiServer(
+                            baseurl=endpoint, token=resource.accessToken, session=self._http_session, timeout=5
+                        )
+                        break
+                    except (requests.RequestException, PlexApiException):
+                        _LOG.debug("[%s] Plex resource endpoint unavailable", self.identifier)
+                if server is None:
+                    raise ConnectionError("No reachable Plex server resource")
             _LOG.info(
                 "[%s] Plex server connected in %.2fs (baseurl=%s)",
                 self.identifier,
@@ -415,7 +378,7 @@ class PlexServer(ExternalClientDevice):
                 server._baseurl,
             )
             return server
-        except Exception as ex:  # pylint: disable=broad-exception-caught
+        except Exception as ex:
             _LOG.error(
                 "[%s] Cannot connect to %s after %.2fs: %s",
                 self.identifier,
@@ -449,8 +412,14 @@ class PlexServer(ExternalClientDevice):
 
     def _plex_ws_updates(self, msgtype: str, data: Any, error: Any) -> None:
         """Handle WS Messages from PlexWebsocket."""
+        if not getattr(self, "_accept_work", True):
+            return
         # Handle connection state change signals from PlexWebsocket
         if msgtype == SIGNAL_CONNECTION_STATE:
+            if data == STATE_CONNECTED:
+                self._websocket_ready.set()
+            else:
+                self._websocket_ready.clear()
             _LOG.info("[%s] WebSocket connection state: %s", self.identifier, data)
             return
 
@@ -543,8 +512,7 @@ class PlexServer(ExternalClientDevice):
         _LOG.debug("[%s] Fetching session details...", identifier)
         try:
             # Run blocking Plex HTTP call in a thread pool executor
-            session = await self.event_loop.run_in_executor(
-                None,
+            session = await self.run_blocking(
                 self.get_session_by_client_id,
                 self.device_config.identifier,
                 payload,
@@ -595,7 +563,7 @@ class PlexServer(ExternalClientDevice):
             # Notify entities that state changed
             self.push_update()
 
-        except Exception as ex:  # pylint: disable=broad-exception-caught
+        except Exception as ex:
             _LOG.error(
                 "Failed to fetch session details for %s: %s",
                 identifier,
@@ -697,14 +665,14 @@ class PlexServer(ExternalClientDevice):
                 if any(p.machineIdentifier == identifier and p.local is True for p in session.players)
             ]
             return pick_session(matches, payload)
-        except Exception as ex:  # pylint: disable=broad-exception-caught
+        except Exception as ex:
             _LOG.error(
                 "[%s] Failed to fetch sessions after %.2fs: %s",
                 identifier,
                 time.perf_counter() - t0,
                 ex,
             )
-        return None
+            raise
 
     def get_plex_client(self) -> PlexClient | None:
         """Get client from session for sending playback commands."""
@@ -714,7 +682,7 @@ class PlexServer(ExternalClientDevice):
                 self._plex_client.proxyThroughServer(True, self._plex)
 
                 return self._plex_client
-            except Exception as ex:  # pylint: disable=broad-exception-caught
+            except Exception as ex:
                 _LOG.error(
                     "Unable to connect to client (%s) %s",
                     self._session.player.device,
@@ -790,7 +758,7 @@ class PlexServer(ExternalClientDevice):
             # client.timeline caches polls for one second, which can repeat the previous
             # action on a rapid second press. Poll directly for every toggle instead.
             timelines = client.sendCommand(ClientTimeline.key, wait=0)
-            for data in timelines or []:
+            for data in timelines if timelines is not None else []:
                 timeline = ClientTimeline(client, data)
                 if timeline.state != "stopped":
                     return timeline
@@ -798,10 +766,8 @@ class PlexServer(ExternalClientDevice):
 
         timeline = None
         try:
-            timeline = await asyncio.wait_for(
-                self.event_loop.run_in_executor(None, read_timeline), timeout=PLAYER_STATE_TIMEOUT
-            )
-        except Exception as ex:  # pylint: disable=broad-exception-caught
+            timeline = await asyncio.wait_for(self.run_blocking(read_timeline), timeout=PLAYER_STATE_TIMEOUT)
+        except Exception as ex:
             _LOG.debug("[%s] Player timeline unavailable, using cached state: %s", self.identifier, ex)
         state = getattr(timeline, "state", None) or self.play_state
         mtype = getattr(timeline, "type", None)
@@ -809,7 +775,7 @@ class PlexServer(ExternalClientDevice):
             mtype = "music" if getattr(self._session, "type", None) == "track" else "video"
         action = client.pause if state in ("playing", "buffering") else client.play
         _LOG.debug("[%s] Play/pause: player state %s -> %s (%s)", self.identifier, state, action.__name__, mtype)
-        await self.event_loop.run_in_executor(None, lambda: action(mtype))
+        await self.run_blocking(lambda: action(mtype))
 
     @property
     def device_config(self) -> PlexConfig:

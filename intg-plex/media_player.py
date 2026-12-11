@@ -147,7 +147,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
             else:
                 return StatusCodes.NOT_IMPLEMENTED
             return StatusCodes.OK
-        except Exception as ex:  # pylint: disable=broad-exception-caught
+        except Exception as ex:
             _LOG.info(f"Client does not support the {cmd_id} command. Additional Info: %s", ex)
             return StatusCodes.OK
 
@@ -157,7 +157,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
             _LOG.warning("play_media called without media_id")
             return StatusCodes.BAD_REQUEST
 
-        plex = self._device._plex  # pylint: disable=protected-access
+        plex = self._device._plex
         if plex is None:
             _LOG.warning("play_media called but no Plex server is connected")
             return StatusCodes.SERVICE_UNAVAILABLE
@@ -169,7 +169,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
             # local baseurl (e.g. http://192.168.1.x:32500) and do not proxy
             # commands through the server, avoiding the 404 that occurs when the
             # server tries to forward to the client on its behalf.
-            available = await self._device.event_loop.run_in_executor(None, plex.clients)
+            available = await self._device.run_blocking(plex.clients)
             client = next((c for c in available if c.machineIdentifier == identifier), None)
 
             # Fall back to the session player (server-proxied) if the client is
@@ -200,20 +200,20 @@ class PlexMediaPlayer(MediaPlayerEntity):
                 getattr(client, "_baseurl", "proxied"),
             )
 
-            item = await self._device.event_loop.run_in_executor(None, plex.fetchItem, int(media_id))
+            item = await self._device.run_blocking(plex.fetchItem, int(media_id))
 
             def _play() -> None:
                 queue = plex.createPlayQueue(item)
                 client.playMedia(item, offset=0, playQueue=queue)
 
-            await self._device.event_loop.run_in_executor(None, _play)
+            await self._device.run_blocking(_play)
             _LOG.info(
                 "play_media: started playback of '%s' (id=%s)",
                 getattr(item, "title", media_id),
                 media_id,
             )
             return StatusCodes.OK
-        except Exception as ex:  # pylint: disable=broad-exception-caught
+        except Exception as ex:
             _LOG.error("play_media failed for media_id=%s: %s", media_id, ex)
             return StatusCodes.SERVER_ERROR
 
@@ -224,7 +224,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
         Delegates to the browser module which translates the browse hierarchy
         into plexapi calls and returns BrowseResults.
         """
-        if self._device is None or self._device._plex is None:  # pylint: disable=protected-access
+        if self._device is None or self._device._plex is None:
             _LOG.warning("browse called but no Plex device is connected")
             return StatusCodes.SERVICE_UNAVAILABLE
 
@@ -237,7 +237,7 @@ class PlexMediaPlayer(MediaPlayerEntity):
         Delegates to the browser module which runs a Plex library search
         and returns SearchResults.
         """
-        if self._device is None or self._device._plex is None:  # pylint: disable=protected-access
+        if self._device is None or self._device._plex is None:
             _LOG.warning("search called but no Plex device is connected")
             return StatusCodes.SERVICE_UNAVAILABLE
 
