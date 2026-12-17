@@ -7,9 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## Unreleased
+## v1.6.0
 
 ### Added
+- A **Local / MyPlex** connection choice with separate setup screens. Local setup accepts a server address or `plex.direct` URL and auth token.
+- **Sign in with Plex** for MyPlex: approve access on Plex's website, then choose a server and player without entering your Plex password in the integration. MyPlex discovers server addresses and ports automatically; use Local setup for a custom URL. Supports retrying or restarting sign-in. Existing username/password configurations remain supported.
 - Support for Plex Media Server with **Secure connections: Required**. Enable **Require secure server connections (HTTPS only)** during setup. MyPlex finds a secure server address automatically; direct setup accepts an HTTPS address matching your server's certificate. Certificate verification remains enabled.
 
 ### Changed
@@ -17,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Media controls no longer block other integration activity while waiting for a player to respond.
 
 ### Fixed
+- Fixed setup treating an unchecked secure-connections option as enabled, which could cause unexpected certificate errors when connecting to a local IP address.
 - Start movies, episodes, and tracks directly from the Remote's media browser or search results while the configured Plex player is idle. Keep Plex open with remote control enabled; initial setup still requires active playback to find the player.
 - Fixed playback requests creating duplicate play queues, improving reliability when starting an item from the Remote.
 - Fixed connections and reconnects when a server address already includes a port, including HTTPS addresses.

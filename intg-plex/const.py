@@ -1,6 +1,6 @@
 """Constants used for Plex integration."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ucapi.media_player import Commands, Features, MediaContentType
@@ -15,8 +15,8 @@ class PlexConfig:
     name: str
     address: str
     username: str
-    password: str
-    auth_token: str
+    password: str = field(repr=False)
+    auth_token: str = field(repr=False)
     server_name: str
     port: str
     tv_selection: str
@@ -25,6 +25,7 @@ class PlexConfig:
     sort_order: str = "titleSort:asc"
     show_placeholders: bool = True
     require_secure: bool = False
+    myplex_token: str = field(default="", repr=False)
 
 
 PLEX_MEDIA_TYPES = {

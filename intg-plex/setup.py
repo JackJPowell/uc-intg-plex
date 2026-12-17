@@ -4,6 +4,7 @@ Setup flow for Plex integration.
 :license: Mozilla Public License Version 2.0, see LICENSE for more details.
 """
 
+import asyncio
 import logging
 from typing import Any, cast
 
@@ -12,9 +13,13 @@ from packaging.version import Version
 from plexapi.myplex import MyPlexAccount
 from plexapi.server import PlexServer
 from ucapi import (
+    AbortDriverSetup,
+    DriverSetupRequest,
     IntegrationSetupError,
     RequestUserInput,
     SetupAction,
+    SetupComplete,
+    SetupDriver,
     SetupError,
     UserDataResponse,
 )
@@ -29,6 +34,7 @@ from ucapi_framework import (
 
 from connection import connect_resource, server_url
 from const import PlexConfig
+from plex_auth import PlexSignIn, account_servers, plex_request
 
 _LOG = logging.getLogger(__name__)
 
@@ -53,76 +59,208 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
         )
         self._available_clients: list[dict[str, Any]] = []
         self._pending_server_config: dict[str, Any] | None = None
+        self._sign_in: PlexSignIn | None = None
+        self._myplex_token = ""
+        self._myplex_servers: list[dict[str, str]] = []
+        self._setup_lock = asyncio.Lock()
 
-    def get_manual_entry_form(self) -> RequestUserInput:
-        """Get the manual entry form for Plex server connection."""
+    def _clear_sign_in(self) -> None:
+        if self._sign_in is not None:
+            self._sign_in.cancel()
+        self._sign_in = None
+        self._myplex_token = ""
+        self._myplex_servers = []
+
+    async def handle_driver_setup(self, msg: SetupDriver) -> SetupAction:
+        """Serialize setup submissions and discard authorization on abort/restart."""
+        async with self._setup_lock:
+            if isinstance(msg, (DriverSetupRequest, AbortDriverSetup)):
+                self._clear_sign_in()
+                self._pending_device_config = None
+                self._pending_server_config = None
+            try:
+                result = await super().handle_driver_setup(msg)
+            except BaseException:
+                self._clear_sign_in()
+                self._pending_device_config = None
+                self._pending_server_config = None
+                self._pre_discovery_data.clear()
+                raise
+            if isinstance(result, (SetupComplete, SetupError)):
+                self._clear_sign_in()
+                self._pending_device_config = None
+                self._pending_server_config = None
+                self._pre_discovery_data.clear()
+            return result
+
+    async def get_pre_discovery_screen(self) -> RequestUserInput:
+        """Choose a connection method before asking for connection details."""
+        self._clear_sign_in()
         return RequestUserInput(
-            {"en": "Connection Details"},
+            {"en": "How would you like to connect to Plex?"},
             [
                 {
-                    "id": "info",
-                    "label": {
-                        "en": "There are two options for establishing a connection to your Plex server. Please fill out one",
-                    },
+                    "id": "connection_method",
+                    "label": {"en": "Connection method"},
                     "field": {
-                        "label": {
-                            "value": {
-                                "en": "Local Direct",
-                            }
+                        "dropdown": {
+                            "value": "myplex",
+                            "items": [
+                                {"id": "local", "label": {"en": "Local — server address and token"}},
+                                {"id": "myplex", "label": {"en": "MyPlex — sign in with Plex"}},
+                            ],
                         }
                     },
                 },
                 {
-                    "field": {"text": {"value": ""}},
-                    "id": "address",
-                    "label": {
-                        "en": "Server address (https://hostname for secure connections)",
-                        "de": "IP-Adresse",
-                        "fr": "Adresse IP",
+                    "id": "connection_info",
+                    "label": {"en": "Choose how to connect"},
+                    "field": {
+                        "label": {
+                            "value": {
+                                "en": "Local uses a server address or plex.direct URL and an auth token. "
+                                "MyPlex opens Plex's sign-in page, then lets you choose a server."
+                            }
+                        }
                     },
                 },
+            ],
+        )
+
+    async def handle_pre_discovery_response(self, msg: UserDataResponse) -> SetupAction | None:
+        method = self._pre_discovery_data.get("connection_method")
+        if method == "local":
+            self._clear_sign_in()
+            return None
+        if method != "myplex":
+            return await self.get_pre_discovery_screen()
+        if "connection_method" in msg.input_values or msg.input_values.get("plex_signin_action") == "restart":
+            self._clear_sign_in()
+            self._sign_in = PlexSignIn()
+            try:
+                await self._sign_in.start()
+            except Exception:
+                self._clear_sign_in()
+                return self._sign_in_form("Could not contact Plex. Check your internet connection and restart sign-in.")
+            return self._sign_in_form()
+        if self._sign_in is None:
+            return self._sign_in_form("Restart sign-in to get a new Plex link.")
+        try:
+            token = await self._sign_in.check()
+        except Exception:
+            self._clear_sign_in()
+            return self._sign_in_form("The link expired or could not be checked. Restart sign-in and try again.")
+        if not token:
+            return self._sign_in_form("Sign-in is not complete yet. Approve access on Plex's page, then continue here.")
+        self._myplex_token = token
+        self._sign_in.cancel()
+        self._sign_in = None
+        await self._load_account_servers()
+        return None
+
+    def _sign_in_form(self, message: str = "") -> RequestUserInput:
+        url = self._sign_in.url if self._sign_in else ""
+        instructions = message or (
+            "Open the link below on your phone or computer, sign in to Plex, and approve Unfolded Circle Plex. "
+            "Return here and choose Continue. You do not need to enter your Plex password in this integration. "
+            "Complete this step within five minutes, or restart sign-in."
+        )
+        fields: list[dict[str, Any]] = [
+            {
+                "id": "plex_signin_info",
+                "label": {"en": "Sign in with Plex"},
+                "field": {"label": {"value": {"en": instructions}}},
+            },
+        ]
+        if url:
+            fields.append(
                 {
-                    "field": {"text": {"value": ""}},
-                    "id": "port",
-                    "label": {"en": "Server port (default 32400)", "fr": "Port du serveur (32400 par défaut)"},
+                    "id": "plex_signin_link",
+                    "label": {"en": "Plex sign-in link"},
+                    "field": {"label": {"value": {"en": f"[Sign in with Plex](<{url}>)"}}},
+                }
+            )
+        fields.append(
+            {
+                "id": "plex_signin_action",
+                "label": {"en": "Next step"},
+                "field": {
+                    "dropdown": {
+                        "value": "continue" if url else "restart",
+                        "items": [
+                            {"id": "continue", "label": {"en": "Continue — I approved access in Plex"}},
+                            {"id": "restart", "label": {"en": "Restart sign-in — get a new link"}},
+                        ],
+                    }
                 },
+            }
+        )
+        return RequestUserInput({"en": "Sign in with Plex"}, fields)
+
+    async def _load_account_servers(self) -> None:
+        try:
+            self._myplex_servers = await plex_request(account_servers, self._myplex_token)
+        except Exception:
+            # The approval token can still be valid if resource discovery is offline.
+            self._myplex_servers = []
+
+    def get_manual_entry_form(self) -> RequestUserInput:
+        """Show only the details for the chosen connection method."""
+        if self._myplex_token:
+            fields: list[dict[str, Any]] = []
+            if self._myplex_servers:
+                fields.append(
+                    {
+                        "id": "server",
+                        "label": {"en": "Plex server"},
+                        "field": {
+                            "dropdown": {
+                                "value": self._myplex_servers[0]["id"],
+                                "items": [
+                                    {"id": server["id"], "label": {"en": server["name"]}}
+                                    for server in self._myplex_servers
+                                ],
+                            }
+                        },
+                    }
+                )
+            else:
+                fields.append(
+                    {
+                        "id": "servers_info",
+                        "label": {"en": "No servers available"},
+                        "field": {
+                            "label": {
+                                "value": {
+                                    "en": "No servers were found, or Plex could not be reached. "
+                                    "Make sure this account has access to a server and continue to scan again."
+                                }
+                            }
+                        },
+                    }
+                )
+            fields.append(
                 {
+                    "id": "require_secure",
+                    "label": {"en": "Require secure server connections (HTTPS only)"},
+                    "field": {"checkbox": {"value": True}},
+                }
+            )
+            return RequestUserInput({"en": "Choose your Plex server"}, fields)
+        return RequestUserInput(
+            {"en": "Connect to a local Plex server"},
+            [
+                {
+                    "id": "address",
+                    "label": {"en": "Server address or plex.direct URL"},
                     "field": {"text": {"value": ""}},
-                    "id": "auth_token",
-                    "label": {"en": "Auth Token"},
                 },
+                {"id": "port", "label": {"en": "Server port (default 32400)"}, "field": {"text": {"value": "32400"}}},
+                {"id": "auth_token", "label": {"en": "Auth token"}, "field": {"password": {"value": ""}}},
                 {
                     "id": "require_secure",
                     "label": {"en": "Require secure server connections (HTTPS only)"},
                     "field": {"checkbox": {"value": False}},
-                },
-                {
-                    "id": "info2",
-                    "label": {
-                        "en": "Internet Required",
-                    },
-                    "field": {
-                        "label": {
-                            "value": {
-                                "en": "MyPlex",
-                            }
-                        }
-                    },
-                },
-                {
-                    "field": {"text": {"value": ""}},
-                    "id": "server",
-                    "label": {"en": "Plex Server Name"},
-                },
-                {
-                    "field": {"text": {"value": ""}},
-                    "id": "username",
-                    "label": {"en": "Username", "fr": "Utilisateur"},
-                },
-                {
-                    "field": {"text": {"value": ""}},
-                    "id": "password",
-                    "label": {"en": "Password", "fr": "Mot de passe"},
                 },
             ],
         )
@@ -134,6 +272,22 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
         This method is called after the user fills in server connection details.
         It connects to the Plex server and returns a screen listing available clients for selection.
         """
+        if self._myplex_token:
+            if not self._myplex_servers or not input_values.get("server"):
+                await self._load_account_servers()
+                return self.get_manual_entry_form()
+            if input_values["server"] not in {server["id"] for server in self._myplex_servers}:
+                return SetupError(error_type=IntegrationSetupError.OTHER)
+            input_values = {
+                **input_values,
+                "myplex_token": self._myplex_token,
+                "username": "",
+                "password": "",
+                "auth_token": "",
+                # MyPlex chooses the endpoint; custom addresses belong to Local setup.
+                "address": "",
+                "port": "",
+            }
         address = input_values.get("address", "")
         port = input_values.get("port", "") or "32400"
         username = input_values.get("username", "")
@@ -141,9 +295,13 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
         auth_token = input_values.get("auth_token", "")
         server_name = input_values.get("server", "")
 
-        require_secure = cast(bool, input_values.get("require_secure", False))
+        myplex_token = input_values.get("myplex_token", "")
+        # UC setup values can be strings: bool("false") would enable HTTPS.
+        require_secure = str(input_values.get("require_secure", bool(myplex_token))).strip().lower() == "true"
+        if self._pre_discovery_data.get("connection_method") == "local" and (not address or not auth_token):
+            return self.get_manual_entry_form()
 
-        try:
+        def scan_server():
             with requests.Session() as http_session:
                 server = get_server(
                     server_name=server_name,
@@ -154,114 +312,122 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                     port=port,
                     require_secure=require_secure,
                     session=http_session,
+                    myplex_token=myplex_token,
                 )
 
                 if isinstance(server, SetupError):
-                    return server
+                    return server, []
+                return server, list(server.sessions())
 
-                address = server._baseurl
+        try:
+            server, sessions = await plex_request(scan_server)
+            if isinstance(server, SetupError):
+                return server
+            address = server._baseurl
 
-                # Store server config for later use
-                self._pending_server_config = {
-                    "address": address,
-                    "port": port,
-                    "username": username,
-                    "password": password,
-                    "auth_token": auth_token,
-                    "server": server_name,
-                    "require_secure": require_secure,
-                }
+            # Store server config for later use
+            self._pending_server_config = {
+                "address": address,
+                "port": port,
+                "username": username,
+                "password": password,
+                "auth_token": auth_token,
+                "server": server_name,
+                "require_secure": require_secure,
+                "myplex_token": myplex_token,
+            }
 
-                # The framework routes further screens only while a typed config is pending.
-                # Client identity is filled in after selection, before this can be saved.
-                self._pending_device_config = PlexConfig(
-                    identifier="",
-                    name="",
-                    address=address,
-                    port=port,
-                    username=username,
-                    password=password,
-                    auth_token=auth_token,
-                    server_name=server_name,
-                    tv_selection="",
-                    movie_selection="",
-                    require_secure=require_secure,
-                )
+            # The framework routes further screens only while a typed config is pending.
+            # Client identity is filled in after selection, before this can be saved.
+            self._pending_device_config = PlexConfig(
+                identifier="",
+                name="",
+                address=address,
+                port=port,
+                username=username,
+                password=password,
+                auth_token=auth_token,
+                server_name=server_name,
+                tv_selection="",
+                movie_selection="",
+                require_secure=require_secure,
+                myplex_token=myplex_token,
+            )
 
-                # Get list of active clients
-                self._available_clients = []
+            # Get list of active clients
+            self._available_clients = []
 
-                for session in server.sessions():
-                    for player in session.players:
-                        if (
-                            player.machineIdentifier not in [d.identifier for d in self.config.all()]
-                            and player.local is True
-                            and "plex web" not in (player.product or "").lower()
-                        ):
-                            self._available_clients.append(
-                                {
-                                    "id": player.machineIdentifier,
-                                    "label": {"en": f"{player.title} ({player.product})"},
-                                    "title": player.title,
-                                    "product": player.product,
-                                }
-                            )
-
-                if not self._available_clients:
-                    # No clients found, show message and ask to try again
-                    return RequestUserInput(
-                        {"en": "No Active Sessions"},
-                        [
+            for session in sessions:
+                for player in session.players:
+                    if (
+                        player.machineIdentifier not in [d.identifier for d in self.config.all()]
+                        and player.local is True
+                        and "plex web" not in (player.product or "").lower()
+                    ):
+                        self._available_clients.append(
                             {
-                                "id": "info",
-                                "label": {
-                                    "en": "No active Plex clients found. Please start playing something on a client and try again.",
-                                },
-                                "field": {
-                                    "label": {
-                                        "value": {
-                                            "en": "Make sure the client is actively playing media and on the same network.",
-                                        }
-                                    }
-                                },
-                            },
-                            {
-                                "id": "retry",
-                                "label": {"en": "Try Again"},
-                                "field": {"checkbox": {"value": True}},
-                            },
-                        ],
-                    )
+                                "id": player.machineIdentifier,
+                                "label": {"en": f"{player.title} ({player.product})"},
+                                "title": player.title,
+                                "product": player.product,
+                            }
+                        )
 
-                # Return client selection screen
+            if not self._available_clients:
+                # No clients found, show message and ask to try again
                 return RequestUserInput(
-                    {"en": "Select Plex Client"},
+                    {"en": "No Active Sessions"},
                     [
                         {
                             "id": "info",
                             "label": {
-                                "en": "Client Selection",
+                                "en": "No active Plex clients found. Please start playing something on a client and try again.",
                             },
                             "field": {
                                 "label": {
                                     "value": {
-                                        "en": "Please select the Plex Client you would like to control.",
+                                        "en": "Make sure the client is actively playing media and on the same network.",
                                     }
                                 }
                             },
                         },
                         {
-                            "id": "player",
-                            "label": {"en": "Available Players"},
-                            "field": {
-                                "dropdown": {
-                                    "value": self._available_clients[0]["id"],
-                                    "items": [{"id": c["id"], "label": c["label"]} for c in self._available_clients],
-                                }
-                            },
+                            "id": "retry",
+                            "label": {"en": "Try Again"},
+                            "field": {"checkbox": {"value": True}},
                         },
                     ],
                 )
+
+            # Return client selection screen
+            return RequestUserInput(
+                {"en": "Select Plex Client"},
+                [
+                    {
+                        "id": "info",
+                        "label": {
+                            "en": "Client Selection",
+                        },
+                        "field": {
+                            "label": {
+                                "value": {
+                                    "en": "Please select the Plex Client you would like to control.",
+                                }
+                            }
+                        },
+                    },
+                    {
+                        "id": "player",
+                        "label": {"en": "Available Players"},
+                        "field": {
+                            "dropdown": {
+                                "value": self._available_clients[0]["id"],
+                                "items": [{"id": c["id"], "label": c["label"]} for c in self._available_clients],
+                            }
+                        },
+                    },
+                ],
+            )
         except Exception as ex:
             _LOG.error("Cannot connect to server %s: %s", address, ex)
             return SetupError(error_type=IntegrationSetupError.CONNECTION_REFUSED)
@@ -422,6 +588,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
                 auth_token=self._pending_server_config["auth_token"],
                 server_name=self._pending_server_config["server"],
                 require_secure=self._pending_server_config["require_secure"],
+                myplex_token=self._pending_server_config["myplex_token"],
                 tv_selection="",  # Will be set in next screen
                 movie_selection="",
             )
@@ -458,6 +625,7 @@ class PlexSetupFlow(BaseSetupFlow[PlexConfig]):
             auth_token=pending_device.auth_token,
             server_name=pending_device.server_name,
             require_secure=pending_device.require_secure,
+            myplex_token=pending_device.myplex_token,
             tv_selection=tv_selection,
             movie_selection=movie_selection,
             page_size=page_size,
@@ -519,15 +687,20 @@ def get_server(
     *,
     require_secure: bool = False,
     session: requests.Session | None = None,
+    myplex_token: str = "",
 ) -> PlexServer | SetupError:
     """Connect using the same URL and HTTPS policy as runtime initialization."""
     try:
-        if auth_token:
+        if auth_token and not myplex_token:
             address = server_url(url, port, require_secure=require_secure)
             server = PlexServer(baseurl=address, token=auth_token, timeout=5, session=session)
         else:
-            account = MyPlexAccount(username, password, session=session, timeout=5)
-            server = connect_resource(account.resource(server_name), PlexServer, session, require_secure=require_secure)
+            if myplex_token:
+                account = MyPlexAccount(token=myplex_token, session=session, timeout=5)
+            else:
+                account = MyPlexAccount(username, password, session=session, timeout=5)
+            resource = account.resource(server_name)
+            server = connect_resource(resource, PlexServer, session, require_secure=require_secure)
         _LOG.debug("Plex server connection succeeded")
     except Exception as ex:
         _LOG.warning("Cannot connect to Plex server: %s", ex)

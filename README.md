@@ -16,6 +16,29 @@ The initial release supports movie and tv show playback and control but may not 
 
 The setup flow should guide you through the process but the only thing I'll point out is that the plex client must be actively playing for it to be seen during setup. 
 
+## Connecting to Plex
+
+Setup first asks how you would like to connect:
+
+- **Local:** enter your server address and auth token. The address can be a local
+  hostname/IP or a full HTTPS `plex.direct` URL. Enable **Require secure server
+  connections** when needed.
+- **MyPlex — sign in with Plex:** open the sign-in link on your phone or computer,
+  sign in on Plex's website, and approve **Unfolded Circle Plex**. Return to setup
+  and choose **Continue**. Your Plex password is never entered in the integration.
+  Choose a server from your account, then select the player. MyPlex discovers the
+  server address and port automatically. Secure server connections default to
+  enabled on this path. Use Local setup if you want to supply a custom URL.
+
+If approval is still pending, finish it on Plex's page and continue again. Choose
+**Restart sign-in** if the link expires or cannot be checked. If no servers are
+listed, check that you signed in to the right account and continue to scan again.
+The Plex player must be actively playing during initial setup so it can be found.
+
+MyPlex authorization is saved as a token for reconnects; it does not require
+storing your Plex password. Existing username/password configurations continue to
+work. If access is revoked in Plex, reconfigure the player and sign in again.
+
 ## Media Player
 Supported attributes:
  - For the initial release, only standard media controls are supported:
@@ -43,7 +66,7 @@ for the implementation, sources, and hardware validation steps.
 Enable **Require secure server connections (HTTPS only)** during setup to use a
 server configured with **Secure connections: Required**.
 
-- **MyPlex:** enter the server name and account credentials. PlexAPI discovers
+- **MyPlex:** sign in on Plex's website and choose your server. PlexAPI discovers
   certificate-compatible HTTPS endpoints; HTTP endpoints are excluded when the
   secure option is enabled.
 - **Direct connection:** enter a certificate-matching URL such as

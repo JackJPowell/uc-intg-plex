@@ -125,6 +125,39 @@ remain enabled. Relative artwork URLs use the connected server's URL builder so
 discovered HTTPS endpoints and resource tokens survive URL generation. See the
 [secure connection setup instructions](../README.md#secure-plex-server-connections).
 
+## Browser sign-in
+
+Setup uses the public pre-discovery hooks to select Local or MyPlex, then the
+ordinary manual-entry and additional-configuration hooks for server/player and
+artwork selection. `PlexSignIn` wraps the installed PlexAPI `MyPlexPinLogin(oauth=True)`:
+create a strong PIN and browser URL, then check once when the user chooses Continue.
+The integration has a five-minute setup deadline and offers restart; it does not
+start PlexAPI polling threads. No account password is collected by the browser branch.
+The approved account token is saved only with the completed player configuration;
+runtime obtains the selected server's resource token and discovers its current
+endpoints again. Saved server selection uses a machine identifier, so duplicate
+server names and renames do not change the selected server. MyPlex setup exposes
+only server selection and the secure-connection option; custom addresses and ports
+belong to Local setup. Existing password configurations still load.
+
+Inspected the adjacent Daikin installation of `ucapi-framework==1.13.0-beta.10`.
+Its OAuth listener/relay handles authorization-code callbacks. Plex's provider-specific
+PIN approval returns the token through a PIN check, so the integration keeps framework
+1.12.5 and does not opt into that listener. See
+[Plex authentication](https://developer.plex.tv/pms/#section/API-Info/Authenticating-with-Plex)
+and [PlexAPI's login helper](https://python-plexapi.readthedocs.io/en/latest/modules/myplex.html#plexapi.myplex.MyPlexPinLogin).
+
+Sign-in calls use requests' per-call session ownership; server scans own a
+short-lived shared session. Setup HTTP work runs in an executor and cancellation
+drains the submitted job before propagating. There is no session or background
+poller waiting between form submissions. Setup submissions are serialized; restart,
+abort, errors, and completion clear temporary sign-in state. Tokens and passwords
+are excluded from configuration reprs. Tests mock the HTTP boundary and exercise
+the real PlexAPI PIN helper, routing, expiry, retry, abort, token persistence,
+server-token selection, and reconnects. Live browser/Remote validation is still
+required. This flow uses PlexAPI's existing access-token login, rather than its
+separate JWT login with device keys and token refresh.
+
 ## Intentional policy retained
 
 There are no custom driver handlers for connect, disconnect, standby, wake,

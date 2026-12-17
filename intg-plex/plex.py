@@ -346,11 +346,15 @@ class PlexServer(ExternalClientDevice):
         _LOG.info("[%s] Attempting Plex server connection", self.identifier)
         t0 = time.perf_counter()
         try:
-            if config.auth_token:
+            if config.auth_token and not config.myplex_token:
                 url = server_url(config.address, config.port, require_secure=config.require_secure)
                 server = PlexApiServer(baseurl=url, token=config.auth_token, timeout=5, session=self._http_session)
             else:
-                account = MyPlexAccount(config.username, config.password, session=self._http_session, timeout=5)
+                if config.myplex_token:
+                    account = MyPlexAccount(token=config.myplex_token, session=self._http_session, timeout=5)
+                else:
+                    # Existing username/password configurations remain supported.
+                    account = MyPlexAccount(config.username, config.password, session=self._http_session, timeout=5)
                 resource = account.resource(config.server_name)
                 # resource.connect() can return while its fast-connect threads still
                 # use the session. Keep all dialing inside our tracked executor job.
