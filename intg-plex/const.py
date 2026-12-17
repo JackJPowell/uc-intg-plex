@@ -24,6 +24,7 @@ class PlexConfig:
     page_size: int = 20
     sort_order: str = "titleSort:asc"
     show_placeholders: bool = True
+    require_secure: bool = False
 
 
 PLEX_MEDIA_TYPES = {

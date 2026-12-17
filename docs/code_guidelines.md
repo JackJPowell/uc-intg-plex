@@ -102,8 +102,9 @@ this path, including devices already detached from the driver's instance map.
 Cleanup drains them before closing the HTTP session or allowing another
 connection generation. It rejects new jobs during cleanup. Browse, search,
 play-media, startup, metadata refresh, and play/pause requests use this boundary.
-Existing synchronous command calls finish on the event loop before cleanup can
-run. The event loop owns its shared executor; Plex does not shut it down. There
+Registered media-player commands also use this boundary. The optional unregistered
+remote entity retains its synchronous command implementation. The event loop owns
+its shared executor; Plex does not shut it down. There
 is no integration-owned poller or additional recovery loop.
 
 Cancelling an executor await or timing out a timeline request does not stop the
@@ -114,6 +115,15 @@ sequentially in one tracked job, using the owned session. This retains endpoint
 preference and avoids PlexAPI fast-connect threads surviving a returned result,
 at the cost of longer startup if preferred endpoints are unreachable. Individual
 connection and account requests have five-second timeouts.
+
+Setup uses the same sequential resource selection with a separate short-lived HTTP
+session, closed after the client scan on both success and failure. The optional
+`require_secure` policy uses PlexAPI's `preferred_connections(ssl=True)` and rejects
+direct HTTP URLs; it is preserved through setup retries and saved configuration.
+HTTP certificate verification and the WebSocket library's default TLS verification
+remain enabled. Relative artwork URLs use the connected server's URL builder so
+discovered HTTPS endpoints and resource tokens survive URL generation. See the
+[secure connection setup instructions](../README.md#secure-plex-server-connections).
 
 ## Intentional policy retained
 

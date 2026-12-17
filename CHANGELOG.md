@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## Unreleased
+
+### Added
+- Support for Plex Media Server with **Secure connections: Required**. Enable **Require secure server connections (HTTPS only)** during setup. MyPlex finds a secure server address automatically; direct setup accepts an HTTPS address matching your server's certificate. Certificate verification remains enabled.
+
+### Changed
+- Playback and media controls use Plex's Companion player API, preferring a direct connection to the configured player and falling back to control through the server when available. Supported commands depend on the Plex app and version.
+- Media controls no longer block other integration activity while waiting for a player to respond.
+
+### Fixed
+- Start movies, episodes, and tracks directly from the Remote's media browser or search results while the configured Plex player is idle. Keep Plex open with remote control enabled; initial setup still requires active playback to find the player.
+- Fixed playback requests creating duplicate play queues, improving reliability when starting an item from the Remote.
+- Fixed connections and reconnects when a server address already includes a port, including HTTPS addresses.
+- Fixed artwork URLs for secure servers and servers discovered through MyPlex.
+- Unsupported commands, unavailable players, and failed playback requests now report an error to the Remote instead of appearing successful.
+
+### Compatibility
+- Plex's modern Android TV app restores discovery and playback control through the Companion player API in **2027.0.0 Beta 1**, with support expected in the next stable release. Enable **Settings > Advanced > Allow Remote Control** to use playback from the Remote's media browser. Earlier app versions may show now-playing information without accepting player API commands. See [Plex's beta release notes](https://forums.plex.tv/t/plex-for-mobile-tvs-android-ios-android-tv-tvos-beta-release-notes/912796/118). Live-device playback has not been validated by this integration update.
+- The secure connection option applies to Plex Media Server. Direct control connections to Plex players may still use HTTP, depending on the player's API.
+
 ## v1.4.4 - 2026-11-28
 
 ### Changed

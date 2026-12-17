@@ -26,6 +26,49 @@ Supported attributes:
    - Fast Forward and Rewind
    - Next and Previous
 
+## Browse and start playback
+
+Browse or search the Plex library from the Remote's media player and select a
+movie, episode, or track to play on the configured client. The Plex app can be
+idle, but must be open and accept Companion remote control. Initial setup still
+requires active playback to discover the client.
+
+For the modern Android TV app, Plex's 2027.0.0 Beta 1 notes announce restored
+remote control under **Settings > Advanced > Allow Remote Control**. Availability
+depends on the installed app version. See [client control and troubleshooting](docs/playback.md)
+for the implementation, sources, and hardware validation steps.
+
+## Secure Plex server connections
+
+Enable **Require secure server connections (HTTPS only)** during setup to use a
+server configured with **Secure connections: Required**.
+
+- **MyPlex:** enter the server name and account credentials. PlexAPI discovers
+  certificate-compatible HTTPS endpoints; HTTP endpoints are excluded when the
+  secure option is enabled.
+- **Direct connection:** enter a certificate-matching URL such as
+  `https://192-168-1-10.SERVER-CERTIFICATE-ID.plex.direct:32400` and an auth token,
+  or your own HTTPS hostname with a valid certificate. Use your server's actual
+  published hostname. An embedded port takes precedence over the separate port
+  field; otherwise the port defaults to 32400. Specify port 443 for a proxy using
+  the standard HTTPS port.
+
+For an existing configuration, set `"require_secure": true` and supply the HTTPS
+address when using a direct token connection, then restart the integration. Old
+configurations default to allowing HTTP. An explicit HTTPS URL is preserved even
+when the secure option is off.
+
+Certificate verification stays enabled for HTTPS and WSS. Plex's certificate
+usually does not match a raw IP address; MyPlex discovery supplies the appropriate
+`plex.direct` hostname. DNS rebinding protection may need a `plex.direct` exception
+on your network. See [Plex's secure connection guide](https://support.plex.tv/articles/206225077-how-to-use-secure-server-connections/).
+
+API requests, WebSocket notifications, and server-generated artwork URLs use the
+connected server endpoint. Companion commands sent directly to a player are a
+separate connection and may still use HTTP; this setting requires HTTPS for the
+media server, rather than changing the player's supported protocol. The player
+must also be able to reach the server's HTTPS endpoint for browse-to-play to work.
+
 ## Artwork settings
 
 Setup lets you choose series, season, or episode posters or series background art for TV,

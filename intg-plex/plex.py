@@ -15,10 +15,9 @@ from typing import Any, TypeVar
 import aiohttp
 import requests
 from plexapi.base import PlexSession
-from plexapi.client import ClientTimeline
+from plexapi.client import ClientTimeline, PlexClient
 from plexapi.exceptions import PlexApiException
 from plexapi.myplex import MyPlexAccount
-from plexapi.server import PlexClient
 from plexapi.server import PlexServer as PlexApiServer
 from plexwebsocket import SIGNAL_CONNECTION_STATE, STATE_CONNECTED, PlexWebsocket
 from ucapi.media_player import Attributes as MediaPlayerAttrs
@@ -28,6 +27,7 @@ from ucapi_framework import (
     ExternalClientDevice,
 )
 
+from connection import connect_resource, server_url
 from const import PlexConfig
 from now_playing import (
     IMAGE_SIZES,
@@ -265,8 +265,6 @@ class PlexServer(ExternalClientDevice):
                 elapsed,
                 title,
             )
-            self._plex_client = self.get_plex_client()
-
             # Determine play state from the player
             play_state = "playing"
             players = getattr(self._session, "players", [])
@@ -344,33 +342,21 @@ class PlexServer(ExternalClientDevice):
         """Get a reference to the PMS (stateless HTTP connection)."""
         config = self._device_config
 
-        # Ensure address has http:// scheme
-        address = config.address
-        if not address.startswith("http://") and not address.startswith("https://"):
-            address = f"http://{address}"
-
-        url = f"{address}:{config.port}"
-        _LOG.info("[%s] Attempting Plex server connection to %s", self.identifier, url)
+        url = config.address
+        _LOG.info("[%s] Attempting Plex server connection", self.identifier)
         t0 = time.perf_counter()
         try:
             if config.auth_token:
+                url = server_url(config.address, config.port, require_secure=config.require_secure)
                 server = PlexApiServer(baseurl=url, token=config.auth_token, timeout=5, session=self._http_session)
             else:
                 account = MyPlexAccount(config.username, config.password, session=self._http_session, timeout=5)
                 resource = account.resource(config.server_name)
                 # resource.connect() can return while its fast-connect threads still
                 # use the session. Keep all dialing inside our tracked executor job.
-                server = None
-                for endpoint in resource.preferred_connections():
-                    try:
-                        server = PlexApiServer(
-                            baseurl=endpoint, token=resource.accessToken, session=self._http_session, timeout=5
-                        )
-                        break
-                    except (requests.RequestException, PlexApiException):
-                        _LOG.debug("[%s] Plex resource endpoint unavailable", self.identifier)
-                if server is None:
-                    raise ConnectionError("No reachable Plex server resource")
+                server = connect_resource(
+                    resource, PlexApiServer, self._http_session, require_secure=config.require_secure
+                )
             _LOG.info(
                 "[%s] Plex server connected in %.2fs (baseurl=%s)",
                 self.identifier,
@@ -622,12 +608,13 @@ class PlexServer(ExternalClientDevice):
         if path.startswith(("http://", "https://")):
             return path
 
+        if self._plex is not None:
+            # Preserve the discovered HTTPS hostname and resource-specific token.
+            return self._plex.url(path, includeToken=True)
         config = self._device_config
-        # Ensure address has http:// scheme
-        address = config.address
-        if not address.startswith("http://") and not address.startswith("https://"):
-            address = f"http://{address}"
-        return f"{address}:{config.port}{path}?X-Plex-Token={config.auth_token}"
+        address = server_url(config.address, config.port, require_secure=config.require_secure)
+        separator = "&" if "?" in path else "?"
+        return f"{address}{path}{separator}X-Plex-Token={config.auth_token}"
 
     def get_players(self) -> list[Any]:
         """Get active players from session."""
@@ -691,6 +678,45 @@ class PlexServer(ExternalClientDevice):
         # self.events.emit(DeviceEvents.UPDATE, self.identifier, {MediaAttr.STATE: self.get_state()})
         return None
 
+    async def resolve_client(self, *, refresh: bool = False) -> PlexClient | None:
+        """Prefer an advertised Companion endpoint, even when the player is idle.
+
+        Session players only carry enough information for server-proxied commands.
+        Discovery is read-only; failed commands are never retried on another route
+        because a timeout can occur after the player has already acted.
+        """
+        if not self._accept_work or self._plex is None:
+            raise ConnectionError("Plex server is unavailable")
+        if self._plex_client is not None and not refresh:
+            return self._plex_client
+        plex = self._plex
+        try:
+            clients = await self.run_blocking(plex.clients)
+        except (requests.RequestException, PlexApiException) as ex:
+            _LOG.debug("[%s] Client discovery unavailable: %s", self.identifier, ex)
+            clients = []
+        if not self._accept_work or self._plex is not plex:
+            raise ConnectionError("Plex resources changed during discovery")
+        client = next((client for client in clients if client.machineIdentifier == self.identifier), None)
+        # Do not reuse a stale advertised endpoint after a fresh discovery.
+        self._plex_client = client if client is not None else self.get_plex_client()
+        return self._plex_client
+
+    async def async_play_media(self, media_id: int) -> None:
+        """Start a library item using PlexAPI's single play queue and Companion API."""
+        client = await self.resolve_client(refresh=True)
+        plex = self._plex
+        if client is None or plex is None:
+            raise ConnectionError("No Companion player available; open Plex and enable remote control")
+
+        def play() -> None:
+            item = plex.fetchItem(media_id)
+            # playMedia creates the queue itself. A playQueue= keyword is forwarded
+            # as an HTTP parameter, not consumed as an existing queue by PlexAPI.
+            client.playMedia(item, offset=0)
+
+        await self.run_blocking(play)
+
     # ─────────────────────────────────────────────────────────────────
     # Properties
     # ─────────────────────────────────────────────────────────────────
@@ -750,9 +776,9 @@ class PlexServer(ExternalClientDevice):
         Unknown states play. The media type from the timeline is passed along too: plexapi
         defaults play()/pause() to "video", which some players ignore during music.
         """
-        client = self.client
+        client = await self.resolve_client()
         if client is None:
-            return
+            raise ConnectionError("No Companion player available")
 
         def read_timeline() -> ClientTimeline | None:
             # client.timeline caches polls for one second, which can repeat the previous

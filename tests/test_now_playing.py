@@ -2,18 +2,14 @@
 
 import asyncio
 import base64
-import sys
 import time
 import unittest
 from dataclasses import asdict
 from io import BytesIO
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlparse
 from xml.etree.ElementTree import fromstring
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "intg-plex"))
 
 from PIL import Image
 from plexapi.client import PlexClient
@@ -402,7 +398,3 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(server._attributes[Attrs.MEDIA_TITLE], "New")
             await server._show_idle_after_delay(1)
             self.assertEqual(server._attributes[Attrs.MEDIA_TITLE], "")
-
-
-if __name__ == "__main__":
-    unittest.main()
