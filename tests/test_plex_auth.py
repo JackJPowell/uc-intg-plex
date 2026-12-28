@@ -29,6 +29,7 @@ from setup import PlexSetupFlow, get_server
 def flow():
     manager = Mock()
     manager.all.return_value = []
+    manager.contains.return_value = False
     return PlexSetupFlow(manager, driver=Mock())
 
 

@@ -178,6 +178,57 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.device._http_session)
         await self.connect()
 
+    async def test_cancelled_creation_stays_cancelled_when_resource_close_fails(self):
+        started, cleaning = asyncio.Event(), asyncio.Event()
+        release = threading.Event()
+        loop = asyncio.get_running_loop()
+        http = Mock(close=Mock(side_effect=RuntimeError("HTTP close failed")))
+        cleanup = self.device.cleanup_resources
+
+        def blocking_server():
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(5):
+                raise TimeoutError("test did not release server creation")
+            return self.server
+
+        async def observed_cleanup():
+            cleaning.set()
+            await cleanup()
+
+        with (
+            patch.object(self.device, "_get_plex_server", side_effect=blocking_server),
+            patch.object(self.device, "cleanup_resources", side_effect=observed_cleanup),
+            patch("plex.requests.Session", return_value=http),
+        ):
+            startup = asyncio.create_task(self.device.connect())
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                startup.cancel()
+                await asyncio.wait_for(cleaning.wait(), 2)
+                http.close.assert_not_called()
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await startup
+        http.close.assert_called_once()
+        self.assertIsNone(self.device._http_session)
+        self.assertIsNone(self.device._plex)
+        self.assertEqual(self.events, [])
+        self.assertEqual(self.factory.call_count, 0)
+        await self.connect()
+
+    async def test_creation_error_is_preserved_when_resource_close_also_fails(self):
+        errors = []
+        self.device.events.on(DeviceEvents.ERROR, lambda _identifier, error: errors.append(error))
+        self.factory.side_effect = ValueError("invalid websocket URI")
+        http = Mock(close=Mock(side_effect=RuntimeError("HTTP close failed")))
+        with patch("plex.requests.Session", return_value=http):
+            self.assertFalse(await self.device.connect())
+        self.assertEqual(errors, ["invalid websocket URI"])
+        self.assertIsNone(self.device._http_session)
+        self.assertIsNone(self.device._websocket_session)
+        http.close.assert_called_once()
+
     async def test_disconnect_during_threaded_creation_drains_before_reconnect(self):
         started, cleaning = asyncio.Event(), asyncio.Event()
         release = threading.Event()
@@ -273,6 +324,83 @@ class ConnectionTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(recovered.wait(), 2)
             self.assertTrue(self.device.is_connected)
             self.assertEqual(self.factory.call_count, 1)
+
+    async def test_recovery_and_explicit_connect_share_required_initialization(self):
+        self.device._enable_watchdog = True
+        tick, waiting = asyncio.Event(), asyncio.Event()
+        initializing, release = asyncio.Event(), asyncio.Event()
+
+        async def controlled_tick():
+            waiting.set()
+            await tick.wait()
+            tick.clear()
+            raise TimeoutError
+
+        async def snapshot():
+            initializing.set()
+            await release.wait()
+
+        with patch.object(self.device._stop_watchdog, "wait", side_effect=controlled_tick):
+            first = await self.connect()
+            await asyncio.wait_for(waiting.wait(), 2)
+            with patch.object(self.device, "_update_session_state", side_effect=snapshot) as refresh:
+                first.exit.set()
+                await asyncio.wait_for(first.ended.wait(), 2)
+                tick.set()
+                await asyncio.wait_for(initializing.wait(), 2)
+                explicit = asyncio.create_task(self.device.connect())
+                try:
+                    self.assertFalse(self.device.is_connected)
+                    self.assertEqual(self.events, ["connected", "disconnected"])
+                    self.assertEqual(self.factory.call_count, 2)
+                finally:
+                    release.set()
+                self.assertTrue(await asyncio.wait_for(explicit, 2))
+                refresh.assert_awaited_once()
+            self.assertTrue(first.session.closed)
+            self.assertTrue(self.device.is_connected)
+            self.assertEqual(self.factory.call_count, 2)
+            self.assertEqual(self.events, ["connected", "disconnected", "connected"])
+
+    async def test_framework_retry_backoff_is_capped_and_disconnect_stops_it(self):
+        self.device._enable_watchdog = True
+        self.device._reconnect_delay = 0.5
+        self.device._reconnect_max_delay = 0.75
+        recovered, waiting = asyncio.Event(), asyncio.Event()
+        original_wait = self.device._stop_watchdog.wait
+        original_wait_for = asyncio.wait_for
+        delays = []
+
+        async def retry_wait():
+            if len(delays) <= 3:
+                raise TimeoutError
+            waiting.set()
+            return await original_wait()
+
+        async def timed_wait(awaitable, timeout):
+            # Only the watchdog/retry event waits use these timeouts. Test
+            # deadlines continue using the real wait_for implementation.
+            if timeout in (0.5, 0.75, self.device._watchdog_interval):
+                delays.append(timeout)
+            return await original_wait_for(awaitable, timeout)
+
+        self.device.events.on(DeviceEvents.CONNECTED, lambda *_: recovered.set())
+        with (
+            patch.object(
+                self.device, "_get_plex_server", side_effect=[ConnectionError("offline")] * 3 + [self.server]
+            ) as server,
+            patch.object(self.device._stop_watchdog, "wait", side_effect=retry_wait),
+            patch("ucapi_framework.device.asyncio.wait_for", side_effect=timed_wait),
+        ):
+            self.assertFalse(await self.device.connect())
+            await asyncio.wait_for(recovered.wait(), 2)
+            await asyncio.wait_for(waiting.wait(), 2)
+            self.assertEqual(delays, [0.5, 0.75, 0.75, self.device._watchdog_interval])
+            self.assertEqual(server.call_count, 4)
+            self.assertEqual(self.factory.call_count, 1)
+            await self.device.disconnect()
+            self.assertIsNone(self.device._watchdog_task)
+            self.assertEqual(server.call_count, 4)
 
     async def test_standby_cancels_pending_recovery(self):
         self.device._enable_watchdog = True

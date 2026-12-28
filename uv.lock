@@ -1356,7 +1356,7 @@ wheels = [
 
 [[package]]
 name = "uc-intg-plex"
-version = "1.6.0"
+version = "1.6.1"
 source = { virtual = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -1395,35 +1395,35 @@ typing = [
 
 [package.metadata]
 requires-dist = [
-    { name = "aiohttp", specifier = ">=3.9.3,<4.0.0" },
-    { name = "packaging", specifier = ">=25.0" },
-    { name = "pillow", specifier = ">=11.1.0,<12.0.0" },
-    { name = "plexapi", specifier = ">=4.18.0,<5.0.0" },
-    { name = "plexwebsocket", specifier = ">=0.0.14,<0.1.0" },
-    { name = "pydantic" },
-    { name = "pyee", specifier = ">=9.0" },
-    { name = "requests", specifier = ">=2.32,<3" },
+    { name = "aiohttp", specifier = "==3.14.5" },
+    { name = "packaging", specifier = "==26.0" },
+    { name = "pillow", specifier = "==11.3.0" },
+    { name = "plexapi", specifier = "==4.18.1" },
+    { name = "plexwebsocket", specifier = "==0.0.14" },
+    { name = "pydantic", specifier = "==2.14.4" },
+    { name = "pyee", specifier = "==13.0.0" },
+    { name = "requests", specifier = "==2.32.5" },
     { name = "ucapi", specifier = "==0.8.0" },
-    { name = "ucapi-framework", specifier = "==1.12.5" },
+    { name = "ucapi-framework", specifier = "==1.14.2" },
 ]
 
 [package.metadata.requires-dev]
 build = [
-    { name = "pip-licenses" },
-    { name = "pyinstaller", specifier = ">=6,<7" },
+    { name = "pip-licenses", specifier = "==6.0.1" },
+    { name = "pyinstaller", specifier = "==6.22.3" },
 ]
 dev = [
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "ruff" },
-    { name = "ty" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-cov", specifier = "==7.1.0" },
+    { name = "ruff", specifier = "==0.17.6" },
+    { name = "ty", specifier = "==1.4.0" },
 ]
-lint = [{ name = "ruff" }]
+lint = [{ name = "ruff", specifier = "==0.17.6" }]
 test = [
-    { name = "pytest" },
-    { name = "pytest-cov" },
+    { name = "pytest", specifier = "==9.2.0" },
+    { name = "pytest-cov", specifier = "==7.1.0" },
 ]
-typing = [{ name = "ty" }]
+typing = [{ name = "ty", specifier = "==1.4.0" }]
 
 [[package]]
 name = "ucapi"
@@ -1442,16 +1442,16 @@ wheels = [
 
 [[package]]
 name = "ucapi-framework"
-version = "1.12.5"
+version = "1.14.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
     { name = "pyee" },
     { name = "ucapi" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f8/56/351e30eabe76ea2073f3c822c1652822eccbf20cf4b8287987b6d19e4eed/ucapi_framework-1.12.5.tar.gz", hash = "sha256:1b088b19455ed51de4dd9329e0ebd61efa0446c7ebf56502f78cd244f33d4562", size = 205553, upload-time = "2026-12-10T19:33:01.259Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/07/8d/2eaa13a84e0a3e277468b2f86b251eb59c3cdbf8d3387b9fe2d667d1ce60/ucapi_framework-1.14.2.tar.gz", hash = "sha256:9bfabe77c234484c69a1e4e7c5d6fa3d11f8254e88f6419a4a0e0c3d43f78247", size = 259035, upload-time = "2026-12-27T16:46:26.551Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a0/8e/bc8b94db71fb4d7a3641c2dde7e81187496371b90e0f4602b523f45d5cbe/ucapi_framework-1.12.5-py3-none-any.whl", hash = "sha256:f31436df0eaf4b937fefe811a968a87371100611828aa9b61d64bea2d5cb33f6", size = 116543, upload-time = "2026-12-10T19:32:59.981Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/4e/ae937fb97e63f0eeaf5c83ff3ce614fe7782430e7b98df8b22f8215b157c/ucapi_framework-1.14.2-py3-none-any.whl", hash = "sha256:2104fc6c49b564c1d89d1dd29467a34ab1dca9ea66ac29c13b9de281178c0cb5", size = 143881, upload-time = "2026-12-27T16:46:25.237Z" },
 ]
 
 [[package]]

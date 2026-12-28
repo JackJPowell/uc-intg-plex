@@ -47,7 +47,7 @@ See [release instructions](releasing.md) for native builds and acceptance checks
 
 # Device lifecycle
 
-Reviewed against installed `ucapi-framework==1.12.5` / `ucapi==0.8.0` using
+Reviewed against installed `ucapi-framework==1.14.2` / `ucapi==0.8.0` using
 `ucapi_framework/device.py`, `driver.py`, their hook documentation, the bundled
 README in distribution metadata, `plexwebsocket.py`, and PlexAPI's server, client,
 account/resource, and threaded connection implementations.
@@ -64,7 +64,7 @@ connection worker starts. Plex relies on the initialization-completes contract.
 
 | Override | Required behavior |
 | --- | --- |
-| `create_client()` | Create owned HTTP/aiohttp sessions; obtain the server in tracked executor work; return a wrapper using the supplied aiohttp session. Release resources and re-raise on failure or cancellation before ownership transfers to the framework. |
+| `create_client()` | Create owned HTTP/aiohttp sessions; obtain the server in tracked executor work; return a wrapper using the supplied aiohttp session. Release resources and re-raise on failure or cancellation before ownership transfers to the framework. Log cleanup failures separately so they cannot replace the original exception or cancellation. |
 | `connect_client()` | Start one listener, await its connected callback or early termination, fetch the required initial session snapshot, and verify the listener remains live before returning. Snapshot errors must propagate. |
 | `disconnect_client()` | Reject new work and late callbacks; stop and await listener, metadata and idle tasks before closing sessions; reset player state even if transport cleanup fails. |
 | `check_client_connected()` | Require current library connection state and a live listener. Player power and cached lifecycle success alone are insufficient. |
@@ -77,6 +77,16 @@ The integration's older connection locks and stale-client reuse are removed.
 These implementation hooks do not need super calls; the base resource hook is
 empty. No new private framework coordination helpers are used. Commands and
 integration tasks do not call lifecycle hooks directly.
+
+The 1.14.2 watchdog owns bounded exponential recovery: Plex starts with a
+0.5-second retry delay, inherits the factor of two and 30-second cap, and allows
+ten attempts per recovery sequence. Explicit connect during recovery shares the
+framework lifecycle lock; a transport flag becoming connected does not let it
+bypass an in-progress required snapshot. During a pending retry, connect may
+return false while the watchdog continues working; callers must use connection
+events and `is_connected` to observe eventual recovery. Standby and full disconnect
+stop both the watchdog and the library listener, including their pending retry
+waits. No integration-owned recovery loop or additional coordination is needed.
 
 Static entity capabilities and definitions exist before connection. The initial
 session query is required; an empty successful response represents an idle
@@ -140,10 +150,12 @@ server names and renames do not change the selected server. MyPlex setup exposes
 only server selection and the secure-connection option; custom addresses and ports
 belong to Local setup. Existing password configurations still load.
 
-Inspected the adjacent Daikin installation of `ucapi-framework==1.13.0-beta.10`.
-Its OAuth listener/relay handles authorization-code callbacks. Plex's provider-specific
-PIN approval returns the token through a PIN check, so the integration keeps framework
-1.12.5 and does not opt into that listener. See
+The installed framework's OAuth listener/relay handles authorization-code
+callbacks. Plex's provider-specific PIN approval returns the token through a PIN
+check, so the integration continues to use its pre-discovery setup hooks on
+framework 1.14.2 and does not opt into that listener. The framework now validates
+the final selected device identity before persistence; setup keeps that duplicate
+check intact. See
 [Plex authentication](https://developer.plex.tv/pms/#section/API-Info/Authenticating-with-Plex)
 and [PlexAPI's login helper](https://python-plexapi.readthedocs.io/en/latest/modules/myplex.html#plexapi.myplex.MyPlexPinLogin).
 
@@ -185,8 +197,13 @@ cleanup callers, reconnect during cleanup, dead-listener and initial-failure
 recovery, standby during retry delay, cleanup failure isolation, task ordering,
 runtime request cancellation, endpoint preference, wake/subscription overlap,
 retained definitions, unsubscribe, per-client disconnection, removal, and shutdown.
-The existing setup and media tests also run. No missing framework guarantee was
-found requiring a private-helper workaround or minimal framework reproducer.
+Additional 1.14.2 regression tests cover cancellation and original-error
+preservation when pre-return cleanup also fails, explicit connect overlapping
+watchdog initialization, capped recovery delays, and final setup identity
+collisions. Setup test doubles explicitly implement `contains()` so an empty
+configuration manager does not accidentally report a duplicate. The existing
+setup and media tests also run. No missing framework guarantee was found in these
+scenarios requiring a private-helper workaround or minimal framework reproducer.
 
 Live Plex playback, real socket loss/authentication, physical Remote standby/wake,
 physical-device shutdown, hosted CI, and native packaging were not validated in

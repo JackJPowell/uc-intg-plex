@@ -137,6 +137,7 @@ def test_setup_retry_and_configuration_save_preserve_secure_policy(config, secur
     async def scenario():
         manager = Mock()
         manager.all.return_value = []
+        manager.contains.return_value = False
         flow = PlexSetupFlow(manager, driver=Mock())
         player = SimpleNamespace(machineIdentifier="player", local=True, product="Android", title="TV")
         server = SimpleNamespace(

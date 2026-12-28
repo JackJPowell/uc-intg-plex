@@ -1,27 +1,27 @@
 [project]
 name = "uc-intg-plex"
-version = "1.6.0"
+version = "1.6.1"
 description = "A Python integration for Plex, providing APIs and tools to interact with Plex media servers, including support for real-time events, media management, and user authentication."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "ucapi==0.8.0",
-    "ucapi-framework==1.12.5",
-    "aiohttp>=3.9.3,<4.0.0",
-    "plexapi>=4.18.0,<5.0.0",
-    "plexwebsocket>=0.0.14,<0.1.0",
-    "pillow>=11.1.0,<12.0.0",
-    "pyee>=9.0",
-    "requests>=2.32,<3",
-    "packaging>=25.0",
-    "pydantic",
+    "ucapi-framework==1.14.2",
+    "aiohttp==3.14.5",
+    "plexapi==4.18.1",
+    "plexwebsocket==0.0.14",
+    "pillow==11.3.0",
+    "pyee==13.0.0",
+    "requests==2.32.5",
+    "packaging==26.0",
+    "pydantic==2.14.4",
 ]
 
 [dependency-groups]
-test = ["pytest", "pytest-cov"]
-lint = ["ruff"]
-typing = ["ty"]
-build = ["pyinstaller>=6,<7", "pip-licenses"]
+test = ["pytest==9.2.0", "pytest-cov==7.1.0"]
+lint = ["ruff==0.17.6"]
+typing = ["ty==1.4.0"]
+build = ["pyinstaller==6.22.3", "pip-licenses==6.0.1"]
 dev = [
   {include-group = "test"},
   {include-group = "lint"},

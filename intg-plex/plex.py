@@ -135,7 +135,12 @@ class PlexServer(ExternalClientDevice):
             )
         except BaseException:
             # Ownership has not yet transferred to ExternalClientDevice.
-            await self.cleanup_resources()
+            # A close failure must not replace the startup error or turn a
+            # cancelled connect into a normal False result in the framework.
+            try:
+                await self.cleanup_resources()
+            except Exception:
+                _LOG.exception("[%s] Failed to clean up client creation", self.identifier)
             raise
 
     async def connect_client(self) -> None:

@@ -14,6 +14,7 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         config = Mock()
         config.all.return_value = []
+        config.contains.return_value = False
         self.flow = PlexSetupFlow(config, driver=Mock())
 
     async def test_retry_and_client_selection_preserve_myplex_server_details(self):
@@ -54,6 +55,24 @@ class SetupTests(unittest.IsolatedAsyncioTestCase):
         error = SetupError(error_type=IntegrationSetupError.CONNECTION_REFUSED)
         with patch("setup.get_server", return_value=error):
             self.assertIs(await self.flow.query_device({"address": "plex.test", "auth_token": "token"}), error)
+        self.assertIsNone(self.flow._pending_device_config)
+
+    async def test_final_player_identity_conflict_is_rejected_without_saving(self):
+        player = SimpleNamespace(machineIdentifier="player", local=True, product="Android", title="Living Room")
+        server = SimpleNamespace(_baseurl="http://plex.test", sessions=Mock(return_value=[]))
+        server.sessions.return_value = [SimpleNamespace(players=[player])]
+        with patch("setup.get_server", return_value=server):
+            await self.flow.query_device({"address": "plex.test", "auth_token": "token"})
+        await self.flow._handle_user_data_response(SimpleNamespace(input_values={"player": "player"}))
+        self.flow.config.contains.side_effect = lambda identifier: identifier == "player"
+        with patch.object(self.flow, "_await_setup_completion", new_callable=AsyncMock) as complete:
+            result = await self.flow._handle_user_data_response(
+                SimpleNamespace(input_values={"show_placeholders": True})
+            )
+        self.assertIsInstance(result, SetupError)
+        self.flow.config.contains.assert_called_with("player")
+        self.flow.config.add_or_update.assert_not_called()
+        complete.assert_not_awaited()
         self.assertIsNone(self.flow._pending_device_config)
 
     async def test_response_without_pending_configuration_returns_setup_error(self):
