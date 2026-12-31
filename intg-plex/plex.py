@@ -6,6 +6,7 @@ This module implements Plex communication of the Remote Two integration driver.
 
 import asyncio
 import logging
+import threading
 import time
 from asyncio import AbstractEventLoop
 from collections.abc import Callable, Coroutine
@@ -16,11 +17,13 @@ import aiohttp
 import requests
 from plexapi.base import PlexSession
 from plexapi.client import ClientTimeline, PlexClient
-from plexapi.exceptions import PlexApiException
+from plexapi.exceptions import PlexApiException, Unsupported
 from plexapi.myplex import MyPlexAccount
+from plexapi.playqueue import PlayQueue
 from plexapi.server import PlexServer as PlexApiServer
 from plexwebsocket import SIGNAL_CONNECTION_STATE, STATE_CONNECTED, PlexWebsocket
 from ucapi.media_player import Attributes as MediaPlayerAttrs
+from ucapi.media_player import MediaPlayAction, RepeatMode
 from ucapi.media_player import States as MediaStates
 from ucapi_framework import (
     BaseIntegrationDriver,
@@ -93,6 +96,8 @@ class PlexServer(ExternalClientDevice):
         self._executor_futures: set[asyncio.Future[Any]] = set()
         self._accept_work = True
         self._websocket_ready = asyncio.Event()
+        # The worker keeps ownership even if its awaiting command is cancelled.
+        self._queue_lock = threading.Lock()
 
         # State stored as a plain dict keyed by MediaPlayer Attributes enum.
         # Entities read from get_media_player_attributes(); device calls push_update().
@@ -106,6 +111,9 @@ class PlexServer(ExternalClientDevice):
             MediaPlayerAttrs.MEDIA_TITLE: "",
             MediaPlayerAttrs.MEDIA_ARTIST: "",
             MediaPlayerAttrs.MEDIA_ALBUM: "",
+            MediaPlayerAttrs.REPEAT: RepeatMode.OFF,
+            MediaPlayerAttrs.SHUFFLE: False,
+            MediaPlayerAttrs.PLAY_MEDIA_ACTION: list(MediaPlayAction),
         }
 
         _LOG.debug(
@@ -332,6 +340,8 @@ class PlexServer(ExternalClientDevice):
                 MediaPlayerAttrs.MEDIA_TYPE: "",
                 MediaPlayerAttrs.MEDIA_DURATION: 0,
                 MediaPlayerAttrs.MEDIA_POSITION: 0,
+                MediaPlayerAttrs.REPEAT: RepeatMode.OFF,
+                MediaPlayerAttrs.SHUFFLE: False,
             }
         )
         self._session = None
@@ -403,6 +413,9 @@ class PlexServer(ExternalClientDevice):
             MediaPlayerAttrs.MEDIA_TITLE: "",
             MediaPlayerAttrs.MEDIA_ARTIST: "",
             MediaPlayerAttrs.MEDIA_ALBUM: "",
+            MediaPlayerAttrs.REPEAT: RepeatMode.OFF,
+            MediaPlayerAttrs.SHUFFLE: False,
+            MediaPlayerAttrs.PLAY_MEDIA_ACTION: list(MediaPlayAction),
         }
 
     def _plex_ws_updates(self, msgtype: str, data: Any, error: Any) -> None:
@@ -711,20 +724,139 @@ class PlexServer(ExternalClientDevice):
         self._plex_client = client if client is not None else self.get_plex_client()
         return self._plex_client
 
-    async def async_play_media(self, media_id: int) -> None:
-        """Start a library item using PlexAPI's single play queue and Companion API."""
+    async def async_play_media(
+        self,
+        media_id: int,
+        action: str = MediaPlayAction.PLAY_NOW,
+        media_type: str | None = None,
+        playlist_id: int | None = None,
+    ) -> None:
+        """Play library media, or insert it into the configured player's current queue."""
+        if action not in tuple(MediaPlayAction):
+            raise ValueError("Invalid play action")
         client = await self.resolve_client(refresh=True)
         plex = self._plex
         if client is None or plex is None:
             raise ConnectionError("No Companion player available; open Plex and enable remote control")
 
         def play() -> None:
-            item = plex.fetchItem(media_id)
-            # playMedia creates the queue itself. A playQueue= keyword is forwarded
-            # as an HTTP parameter, not consumed as an existing queue by PlexAPI.
-            client.playMedia(item, offset=0)
+            item = plex.fetchItem(f"/playlists/{media_id}" if media_type == "playlist" else media_id)
+            if item.type not in ("movie", "episode", "track", "album", "artist", "playlist"):
+                raise Unsupported("This library item cannot be played")
+            if action != MediaPlayAction.PLAY_NOW:
+                # Require a fresh player response, never a cached session/queue ID.
+                timeline = self._read_timeline(client, include_stopped=True)
+                if timeline is not None:
+                    mtype = getattr(item, "playlistType", None) or item.listType
+                    mtype = "music" if mtype == "audio" else mtype
+                    if mtype != timeline.type:
+                        raise Unsupported("Cannot mix media types in the active play queue")
+                    queue = self._player_queue(plex, timeline)
+                    if queue is None:
+                        raise Unsupported("The player did not report an editable play queue")
+                    queue.addItem(item, playNext=action == MediaPlayAction.PLAY_NEXT)
+                    client.refreshPlayQueue(queue.playQueueID, timeline.type)
+                    return
+                # An idle player has no queue: enqueue starts a new one.
+            if item.type == "track":
+                # Preserve the album/playlist order and selected track instead of a
+                # one-song queue. Passing a PlayQueue to playMedia avoids a second queue.
+                source = plex.fetchItem(f"/playlists/{playlist_id}") if playlist_id else item.album()
+                if playlist_id and (
+                    source.playlistType != "audio" or not any(t.ratingKey == item.ratingKey for t in source.items())
+                ):
+                    raise Unsupported("The track is no longer in this music playlist")
+                queue = plex.createPlayQueue(source, startItem=item)
+                client.playMedia(queue, offset=0)
+            else:
+                client.playMedia(item, offset=0)
 
-        await self.run_blocking(play)
+        await self.run_blocking(self._mutate_queue, play)
+
+    def _mutate_queue(self, function: Callable[[], _T]) -> _T:
+        with self._queue_lock:
+            return function()
+
+    @staticmethod
+    def _player_queue(plex: PlexApiServer, timeline: ClientTimeline) -> PlayQueue | None:
+        """Only edit a queue belonging to this server and reported by this player."""
+        if timeline.machineIdentifier and timeline.machineIdentifier != plex.machineIdentifier:
+            raise Unsupported("The player is using a different Plex server")
+        if not timeline.playQueueID:
+            return None
+        return PlayQueue.get(plex, timeline.playQueueID, own=True)
+
+    async def async_clear_playlist(self) -> None:
+        """Stop playback and remove every item from the player's queue, not a saved playlist."""
+        client = await self.resolve_client()
+        plex = self._plex
+        if client is None or plex is None:
+            raise ConnectionError("No Companion player available")
+
+        def clear() -> None:
+            timeline = self._read_timeline(client, include_stopped=True)
+            if timeline is None:
+                return
+            queue = self._player_queue(plex, timeline)
+            if queue is None:
+                raise Unsupported("The player did not report an editable play queue")
+            client.stop(timeline.type)
+            queue.clear()
+            client.refreshPlayQueue(queue.playQueueID, timeline.type)
+
+        await self.run_blocking(self._mutate_queue, clear)
+
+    @staticmethod
+    def _read_timeline(client: PlexClient, include_stopped: bool = False) -> ClientTimeline | None:
+        """Poll without PlexAPI's one-second timeline cache."""
+        timelines = client.sendCommand(ClientTimeline.key, wait=0)
+        stopped = None
+        for data in timelines if timelines is not None else []:
+            timeline = ClientTimeline(client, data)
+            if timeline.type in ("video", "music", "photo") and timeline.state != "stopped":
+                return timeline
+            if include_stopped and timeline.playQueueID and timeline.type in ("video", "music", "photo"):
+                stopped = timeline
+        return stopped
+
+    async def _player_timeline(self, client: PlexClient) -> ClientTimeline | None:
+        try:
+            timeline = await asyncio.wait_for(
+                self.run_blocking(self._read_timeline, client), timeout=PLAYER_STATE_TIMEOUT
+            )
+        except Exception as ex:
+            _LOG.debug("[%s] Player timeline unavailable, using cached state: %s", self.identifier, ex)
+            return None
+        if timeline is not None:
+            if timeline.repeat in (0, 1, 2):
+                self._attributes[MediaPlayerAttrs.REPEAT] = {0: RepeatMode.OFF, 1: RepeatMode.ONE, 2: RepeatMode.ALL}[
+                    timeline.repeat
+                ]
+            if timeline.shuffle is not None:
+                self._attributes[MediaPlayerAttrs.SHUFFLE] = timeline.shuffle
+            self.push_update()
+        return timeline
+
+    def _playback_type(self, timeline: ClientTimeline | None) -> str:
+        mtype = getattr(timeline, "type", None)
+        if mtype in ("video", "music", "photo"):
+            return mtype
+        return "music" if getattr(self._session, "type", None) == "track" else "video"
+
+    async def async_player_command(self, method: str, *args: Any) -> None:
+        """Send a transport command using the active media type, including music."""
+        client = await self.resolve_client()
+        if client is None:
+            raise ConnectionError("No Companion player available")
+        timeline = await self._player_timeline(client)
+        await self.run_blocking(getattr(client, method), *args, self._playback_type(timeline))
+        if method == "setRepeat":
+            self._attributes[MediaPlayerAttrs.REPEAT] = {0: RepeatMode.OFF, 1: RepeatMode.ONE, 2: RepeatMode.ALL}[
+                args[0]
+            ]
+        elif method == "setShuffle":
+            self._attributes[MediaPlayerAttrs.SHUFFLE] = bool(args[0])
+        self.push_update()
 
     # ─────────────────────────────────────────────────────────────────
     # Properties
@@ -789,25 +921,9 @@ class PlexServer(ExternalClientDevice):
         if client is None:
             raise ConnectionError("No Companion player available")
 
-        def read_timeline() -> ClientTimeline | None:
-            # client.timeline caches polls for one second, which can repeat the previous
-            # action on a rapid second press. Poll directly for every toggle instead.
-            timelines = client.sendCommand(ClientTimeline.key, wait=0)
-            for data in timelines if timelines is not None else []:
-                timeline = ClientTimeline(client, data)
-                if timeline.state != "stopped":
-                    return timeline
-            return None
-
-        timeline = None
-        try:
-            timeline = await asyncio.wait_for(self.run_blocking(read_timeline), timeout=PLAYER_STATE_TIMEOUT)
-        except Exception as ex:
-            _LOG.debug("[%s] Player timeline unavailable, using cached state: %s", self.identifier, ex)
+        timeline = await self._player_timeline(client)
         state = getattr(timeline, "state", None) or self.play_state
-        mtype = getattr(timeline, "type", None)
-        if mtype not in ("video", "music", "photo"):
-            mtype = "music" if getattr(self._session, "type", None) == "track" else "video"
+        mtype = self._playback_type(timeline)
         action = client.pause if state in ("playing", "buffering") else client.play
         _LOG.debug("[%s] Play/pause: player state %s -> %s (%s)", self.identifier, state, action.__name__, mtype)
         await self.run_blocking(lambda: action(mtype))

@@ -10,6 +10,7 @@ import pytest
 import requests
 from plexapi.client import PlexClient
 from plexapi.exceptions import NotFound, Unsupported
+from plexapi.playqueue import PlayQueue
 from ucapi import StatusCodes
 from ucapi.media_player import Commands
 
@@ -70,6 +71,16 @@ def test_browsed_item_starts_on_idle_advertised_client_with_one_queue(config, me
             title="Selected",
             thumb=None,
         )
+        album = SimpleNamespace(type="album", listType="audio", key="/library/metadata/40")
+        item.album = Mock(return_value=album)
+        if media_type == "track":
+            queue = PlayQueue.__new__(PlayQueue)
+            queue._server = plex
+            queue._data = fromstring("<MediaContainer/>")
+            queue.items = [item]
+            queue.selectedItem = item
+            queue.playQueueID = 7
+            plex.createPlayQueue.return_value = queue
         plex.fetchItem.return_value = item
         entity = PlexMediaPlayer(config, device)
         try:
@@ -90,7 +101,10 @@ def test_browsed_item_starts_on_idle_advertised_client_with_one_queue(config, me
             assert status == StatusCodes.OK
             assert device._session is None
             plex.fetchItem.assert_called_once_with(42)
-            plex.createPlayQueue.assert_called_once_with(item)
+            if media_type == "track":
+                plex.createPlayQueue.assert_called_once_with(album, startItem=item)
+            else:
+                plex.createPlayQueue.assert_called_once_with(item)
             client.sendCommand.assert_called_once()
             (command,) = client.sendCommand.call_args.args
             params = client.sendCommand.call_args.kwargs
@@ -158,6 +172,7 @@ def test_playback_failures_are_reported_without_retrying(config, failure, expect
     async def scenario():
         device = make_device(config)
         client = Mock(machineIdentifier="target")
+        device._plex.fetchItem.return_value = SimpleNamespace(type="movie")
         if failure is not None:
             device._plex.clients.return_value = [client]
             client.playMedia.side_effect = failure
@@ -178,7 +193,8 @@ def test_commands_run_off_event_loop_and_report_failures(config):
         device._plex.clients.return_value = [client]
         main_thread = threading.get_ident()
         threads = []
-        client.stop.side_effect = lambda: threads.append(threading.get_ident())
+        client.sendCommand.return_value = fromstring("<MediaContainer/>")
+        client.stop.side_effect = lambda *_args: threads.append(threading.get_ident())
         entity = PlexMediaPlayer(config, device)
         try:
             assert await entity.command_handler(entity, Commands.STOP, None) == StatusCodes.OK
@@ -195,6 +211,7 @@ def test_cancelled_playback_is_drained_before_disconnect_closes_http(config):
     async def scenario():
         device = make_device(config)
         client = Mock(machineIdentifier="target")
+        device._plex.fetchItem.return_value = SimpleNamespace(type="movie")
         device._plex.clients.return_value = [client]
         http = device._http_session = Mock()
         started, cleaning = asyncio.Event(), asyncio.Event()

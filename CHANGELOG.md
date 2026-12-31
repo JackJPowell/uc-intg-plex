@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## v1.7.0
+
+### Added
+- Play artists, albums, and saved music playlists from the media browser and search results.
+- Play Next, Add to Queue, and Clear Playlist for the configured player's temporary play queue, including playback started in the Plex app. Clearing stops playback and leaves saved playlists intact.
+- Shuffle and repeat controls with music-aware Companion commands and reported state.
+
+### Fixed
+- Next/Previous now skip playback items, Fast Forward/Rewind seek within the current item, and directional commands navigate the client UI.
+- Stop, seek, volume, mute, and skip commands target the active media type instead of always targeting video.
+- Starting a track retains its album or browsed playlist order, using a single play queue.
+- Music search queries artists, albums, and tracks explicitly, removes the 200-result cap, and preserves library scope on errors.
+- Show track artists for compilations in browse and search results, matching now playing.
+
 ## v1.6.1
 
 ### Changed

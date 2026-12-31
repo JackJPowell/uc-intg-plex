@@ -12,7 +12,9 @@ The driver lets you control your Plex clients with the Unfolded Circle Remote Tw
 
 This integration pairs great with Android devices like the Nvidia Shield as they do not provide a way to populate the media widget with poster, title, or position information. This has been tested with iOS and Android clients.
 
-The initial release supports movie and tv show playback and control but may not extend to music. If there is a demand for this I can add in support. 
+The integration supports movie, TV, and music libraries. Music browsing includes
+artists, albums, tracks, and saved music playlists, with playback on a configured
+Plex client that accepts Companion remote control.
 
 The setup flow should guide you through the process but the only thing I'll point out is that the plex client must be actively playing for it to be seen during setup. 
 
@@ -41,20 +43,43 @@ work. If access is revoked in Plex, reconfigure the player and sign in again.
 
 ## Media Player
 Supported attributes:
- - For the initial release, only standard media controls are supported:
+ - Playback controls (availability depends on the Plex client):
    - Play
    - Pause
    - Stop
    - Seeking
    - Fast Forward and Rewind
    - Next and Previous
+   - Shuffle and repeat (off, one, all)
+   - Play now, play next, add to queue, and clear the playback queue
 
 ## Browse and start playback
 
 Browse or search the Plex library from the Remote's media player and select a
-movie, episode, or track to play on the configured client. The Plex app can be
+movie, episode, artist, album, music playlist, or track to play on the configured client. The Plex app can be
 idle, but must be open and accept Companion remote control. Initial setup still
 requires active playback to discover the client.
+
+Music libraries offer **All Artists** and **Recently Added** albums. Open an
+artist to browse albums, then tracks; artists and albums can also be played
+directly. **Music Playlists** at the browse root lists the account's saved audio
+playlists. Selecting a track starts its album at that track; selecting a track
+inside a playlist preserves that playlist's order. Compilation tracks display
+the track artist when Plex provides one.
+
+Search includes artist, album, and track titles, plus music playlists in global
+or playlist searches. A library-scoped search stays within that library, and
+matching results remain available through pagination beyond the first 200 items.
+
+Use **Play Next** or **Add to Queue** to insert tracks, albums, artists, or playlists
+into the player's existing queue. If the player is idle and reports no queue,
+these actions start a new queue. Queue editing requires the player to report a
+queue belonging to the configured server, with the same media type. **Clear
+Playlist** stops playback and empties this temporary queue; saved Plex playlists
+are retained. Next/Previous skip tracks; Fast Forward/Rewind seek within a track.
+
+These changes cover standard Plex music libraries and Companion controls.
+Plexamp-specific discovery, features, and compatibility validation are deferred.
 
 For the modern Android TV app, Plex's 2027.0.0 Beta 1 notes announce restored
 remote control under **Settings > Advanced > Allow Remote Control**. Availability

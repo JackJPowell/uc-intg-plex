@@ -109,7 +109,9 @@ class ArtworkTests(unittest.TestCase):
             parse_qs(urlparse(result.media.items[0].thumbnail).query)["url"],
             [server.build_plex_url("/art")],
         )
-        api.library = SimpleNamespace(search=lambda **kwargs: [movie])
+        section = SimpleNamespace(type="movie", search=lambda **kwargs: [movie])
+        api.library = SimpleNamespace(sections=lambda: [section])
+        api.playlists = lambda **kwargs: []
         result = browser._search_sync(server, api, "Film", None, None, 1, 20)
         self.assertEqual(
             parse_qs(urlparse(result.media[0].thumbnail).query)["url"],

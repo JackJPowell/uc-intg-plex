@@ -1,6 +1,6 @@
 {
   "driver_id": "plex_driver",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "min_core_api": "0.20.0",
   "name": { "en": "Plex" },
   "icon": "uc:display",
@@ -32,8 +32,13 @@
             }
           }
         }
+      },
+      {
+        "id": "uc.expert",
+        "label": { "en": "Advanced setup" },
+        "field": { "checkbox": { "value": false } }
       }
     ]
   },
-  "release_date": "2026-12-29"
+  "release_date": "2026-12-31"
 }

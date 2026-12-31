@@ -112,10 +112,32 @@ this path, including devices already detached from the driver's instance map.
 Cleanup drains them before closing the HTTP session or allowing another
 connection generation. It rejects new jobs during cleanup. Browse, search,
 play-media, startup, metadata refresh, and play/pause requests use this boundary.
-Registered media-player commands also use this boundary. The optional unregistered
-remote entity retains its synchronous command implementation. The event loop owns
+Registered media-player and optional unregistered remote commands also use this
+boundary. The event loop owns
 its shared executor; Plex does not shut it down. There
 is no integration-owned poller or additional recovery loop.
+
+Transport commands poll the Companion timeline for the active media type, with a
+short timeout and a cached session fallback. Play/pause, next/previous, relative
+seek, absolute seek, stop, volume, shuffle, and repeat explicitly target music or
+video. Directional commands remain client navigation. Repeat/shuffle attributes
+refresh from successful timeline reads and successful parameter changes.
+
+Queue mutations use a worker-side lock so cancellation does not let a later edit
+overtake an in-flight request. Queue edits require a fresh player timeline and
+reject a different server or media type; they do not retry failed mutations.
+Clear Playlist stops playback and clears only the temporary play queue. Track
+playback creates one queue from the album or browsed playlist with `startItem`,
+then passes that queue to PlexAPI. Playlist track browse IDs encode positive
+playlist and track keys as `playlist:<playlist_key>:<track_key>`; ordinary library
+IDs remain numeric rating keys, and playlist containers use the `playlist` media
+type to select Plex's `/playlists` endpoint.
+
+Music search queries artists, albums, and tracks explicitly and retrieves all
+matching items before merging, deduplicating, and paginating. This removes the
+old 200-result cutoff at the cost of more work for broad searches on large
+libraries. Global and playlist searches also include audio playlists. Scoped
+search errors stay scoped rather than falling back to the entire server.
 
 Cancelling an executor await or timing out a timeline request does not stop the
 thread. Cleanup deliberately waits for it. Python cannot forcibly stop these

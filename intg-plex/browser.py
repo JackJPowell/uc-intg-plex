@@ -30,7 +30,7 @@ Browse hierarchy:
 import logging
 from typing import TYPE_CHECKING, Any
 
-from plexapi.library import LibrarySection, MovieSection, MusicSection, ShowSection
+from plexapi.library import MovieSection, MusicSection, ShowSection
 from plexapi.server import PlexServer as PlexApiServer
 from ucapi import (
     BrowseMediaItem,
@@ -257,6 +257,12 @@ def _browse_sync(
     if media_type == "album":
         return _browse_tracks(server, plex, media_id)
 
+    if media_type == "music_playlists":
+        return _browse_playlists(server, plex, page, limit)
+
+    if media_type == "playlist":
+        return _browse_playlist(server, plex, media_id, page, limit)
+
     _LOG.warning("Unknown media_type for browse: %s (media_id=%s)", media_type, media_id)
     return _browse_root(server, plex)
 
@@ -339,6 +345,16 @@ def _browse_root(server: "PlexServer", plex: PlexApiServer) -> BrowseResults:
             can_browse=True,
         )
     ]
+    children.append(
+        _make_item(
+            "music_playlists",
+            "Music Playlists",
+            media_class=MediaClass.DIRECTORY,
+            media_type="music_playlists",
+            can_browse=True,
+            can_search=True,
+        )
+    )
     for section in sections:
         mt = _SECTION_TYPE_MAP.get(section.type)
         if mt is None:
@@ -673,6 +689,7 @@ def _browse_artists(
             media_class=MediaClass.ARTIST,
             media_type=MediaContentType.ARTIST,
             can_browse=True,
+            can_play=True,
             thumbnail=_thumb_url(server, getattr(a, "thumb", None)),
         )
         for a in artists
@@ -706,6 +723,7 @@ def _browse_music_recent(
             media_type=MediaContentType.ALBUM,
             artist=getattr(a, "parentTitle", None),
             can_browse=True,
+            can_play=True,
             thumbnail=_thumb_url(server, getattr(a, "thumb", None)),
         )
         for a in albums
@@ -734,6 +752,7 @@ def _browse_albums(server: "PlexServer", plex: PlexApiServer, artist_rating_key:
             media_class=MediaClass.ALBUM,
             media_type=MediaContentType.ALBUM,
             can_browse=True,
+            can_play=True,
             thumbnail=_thumb_url(server, getattr(a, "thumb", None)),
         )
         for a in albums
@@ -742,7 +761,9 @@ def _browse_albums(server: "PlexServer", plex: PlexApiServer, artist_rating_key:
         artist_rating_key,
         artist.title,
         media_class=MediaClass.ARTIST,
+        media_type=MediaContentType.ARTIST,
         can_browse=True,
+        can_play=True,
         thumbnail=_thumb_url(server, getattr(artist, "thumb", None)),
         children=children,
     )
@@ -756,32 +777,86 @@ def _browse_tracks(server: "PlexServer", plex: PlexApiServer, album_rating_key: 
     album = plex.fetchItem(int(album_rating_key))
     tracks = album.tracks()
 
-    children = [
-        _make_item(
-            str(t.ratingKey),
-            f"{t.index}. {t.title}" if t.index else t.title,
-            subtitle=getattr(t, "parentTitle", None),
-            media_class=MediaClass.TRACK,
-            media_type=MediaContentType.TRACK,
-            can_play=True,
-            artist=getattr(t, "grandparentTitle", None),
-            album=getattr(t, "parentTitle", None),
-            duration=int(getattr(t, "duration", 0) / 1000) if getattr(t, "duration", None) else None,
-            thumbnail=_thumb_url(server, getattr(t, "thumb", None) or getattr(album, "thumb", None)),
-        )
-        for t in tracks
-    ]
+    children = _track_items(server, tracks, getattr(album, "thumb", None))
     parent = _make_item(
         album_rating_key,
         album.title,
         media_class=MediaClass.ALBUM,
+        media_type=MediaContentType.ALBUM,
         can_browse=True,
+        can_play=True,
         thumbnail=_thumb_url(server, getattr(album, "thumb", None)),
         children=children,
     )
     return BrowseResults(
         media=parent,
         pagination=_pagination(len(children), len(children), 1, len(children) or 1),
+    )
+
+
+def _track_items(
+    server: "PlexServer", tracks: list, cover: str | None = None, playlist_id: str | None = None
+) -> list[BrowseMediaItem]:
+    return [
+        _make_item(
+            f"playlist:{playlist_id}:{t.ratingKey}" if playlist_id else str(t.ratingKey),
+            f"{t.index}. {t.title}" if t.index else t.title,
+            subtitle=getattr(t, "parentTitle", None),
+            media_class=MediaClass.TRACK,
+            media_type=MediaContentType.TRACK,
+            can_play=True,
+            artist=getattr(t, "originalTitle", None) or getattr(t, "grandparentTitle", None),
+            album=getattr(t, "parentTitle", None),
+            duration=int(getattr(t, "duration", 0) / 1000) if getattr(t, "duration", None) else None,
+            thumbnail=_thumb_url(server, getattr(t, "thumb", None) or getattr(t, "parentThumb", None) or cover),
+        )
+        for t in tracks
+    ]
+
+
+def _playlist_item(
+    server: "PlexServer", playlist: Any, children: list[BrowseMediaItem] | None = None
+) -> BrowseMediaItem:
+    return _make_item(
+        str(playlist.ratingKey),
+        playlist.title,
+        media_class=MediaClass.PLAYLIST,
+        media_type=MediaContentType.PLAYLIST,
+        can_browse=True,
+        can_play=True,
+        thumbnail=_item_thumb(server, playlist),
+        children=children,
+    )
+
+
+def _browse_playlists(server: "PlexServer", plex: PlexApiServer, page: int, limit: int) -> BrowseResults:
+    playlists = plex.playlists(playlistType="audio", sort="titleSort:asc")
+    start = (page - 1) * limit
+    children = [_playlist_item(server, item) for item in playlists[start : start + limit]]
+    return BrowseResults(
+        media=_make_item(
+            "music_playlists",
+            "Music Playlists",
+            media_class=MediaClass.DIRECTORY,
+            media_type="music_playlists",
+            can_browse=True,
+            can_search=True,
+            children=children,
+        ),
+        pagination=_pagination(len(children), len(playlists), page, limit),
+    )
+
+
+def _browse_playlist(server: "PlexServer", plex: PlexApiServer, media_id: str, page: int, limit: int) -> BrowseResults:
+    playlist = plex.fetchItem(f"/playlists/{int(media_id)}")
+    if playlist.playlistType != "audio":
+        raise ValueError("Only music playlists are browsable here")
+    tracks = playlist.items()
+    start = (page - 1) * limit
+    children = _track_items(server, tracks[start : start + limit], playlist_id=str(playlist.ratingKey))
+    return BrowseResults(
+        media=_playlist_item(server, playlist, children),
+        pagination=_pagination(len(children), len(tracks), page, limit),
     )
 
 
@@ -795,24 +870,35 @@ def _search_sync(
     plex: PlexApiServer,
     query: str,
     media_id: str | None,
-    _media_type: str | None,
+    media_type: str | None,
     page: int,
     limit: int,
 ) -> SearchResults:
     """Synchronous search logic (runs in thread pool)."""
     results: list[BrowseMediaItem] = []
 
-    # If media_id points to a specific section, scope the search there
-    if media_id and media_id != "root":
-        try:
-            section: LibrarySection = plex.library.sectionByID(int(media_id))
-            raw = section.search(title=query, maxresults=200)
-        except Exception:
-            raw = plex.library.search(title=query, maxresults=200)
+    # Query each music level explicitly: a music section's default is artists.
+    # Do not silently broaden a failed scoped search to unrelated libraries.
+    if media_type == "music_playlists":
+        sections = []
+    elif media_id and media_id != "root":
+        sections = [plex.library.sectionByID(int(media_id))]
     else:
-        raw = plex.library.search(title=query, maxresults=200)
+        sections = plex.library.sections()
+    raw = []
+    for section in sections:
+        types = {"artist": ("artist", "album", "track"), "movie": ("movie",), "show": ("show", "episode")}
+        for libtype in types.get(section.type, ()):
+            raw.extend(section.search(title=query, libtype=libtype))
+    if not media_id or media_id == "root" or media_type == "music_playlists":
+        raw.extend(plex.playlists(playlistType="audio", title=query))
 
+    seen = set()
     for item in raw:
+        identity = (item.type, str(item.ratingKey))
+        if identity in seen:
+            continue
+        seen.add(identity)
         media_class, item_media_type, can_play, can_browse = _classify_item(item)
         thumb = _item_thumb(server, item)
         subtitle = _search_subtitle(item, item_media_type)
@@ -826,7 +912,9 @@ def _search_sync(
                 can_play=can_play,
                 can_browse=can_browse,
                 thumbnail=thumb,
-                artist=getattr(item, "grandparentTitle", None) or getattr(item, "parentTitle", None),
+                artist=(getattr(item, "originalTitle", None) if item_media_type == "track" else None)
+                or getattr(item, "grandparentTitle", None)
+                or getattr(item, "parentTitle", None),
                 album=getattr(item, "parentTitle", None) if item_media_type == "track" else None,
                 duration=int(getattr(item, "duration", 0) / 1000) if getattr(item, "duration", None) else None,
             )
@@ -855,9 +943,11 @@ def _classify_item(item: Any) -> tuple[str, str, bool, bool]:
         case "episode":
             return "episode", "episode", True, False
         case "artist":
-            return "artist", "artist", False, True
+            return "artist", "artist", True, True
         case "album":
-            return "album", "album", False, True
+            return "album", "album", True, True
+        case "playlist":
+            return "playlist", "playlist", True, True
         case "track":
             return "track", "track", True, False
         case _:
